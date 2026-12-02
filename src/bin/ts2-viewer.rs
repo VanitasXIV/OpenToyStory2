@@ -5222,6 +5222,20 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
             }
         }
     }
+    // Deviation (mod): the level editor's scene files and texture overrides from the enabled
+    // mods (src/scenefile.rs), by the launcher's level number.
+    let mod_dirs: Vec<std::path::PathBuf> = MODS.get().map_or_else(Vec::new, |m| m.iter().map(|m| m.dir.clone()).collect());
+    let campaign_no = exe::level_number(std::path::Path::new(path)).and_then(ts2::campaign::number_of);
+    let scenes = campaign_no.map_or_else(Vec::new, |n| ts2::scenefile::load_scenes(&mod_dirs, n));
+    if let Some(n) = campaign_no {
+        let replaced = ts2::scenefile::apply_texture_overrides(&mut ngn, &mod_dirs, n);
+        if !replaced.is_empty() {
+            println!("textures from mods: {}", replaced.join(", "));
+        }
+    }
+    if !scenes.is_empty() {
+        println!("{} scene file(s) from mods", scenes.len());
+    }
     // Deviation (mod): a play-as creature's textures join the level's table before it is uploaded.
     let play_as = build_play_as(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
     let skate = build_skate(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
@@ -5239,12 +5253,15 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     let mut backdrop_image = None;
     let spawns: Vec<(usize, [f32; 3])> = match fs::read(&raw_path).map_err(|e| e.to_string()).and_then(|b| packets::parse(&b).map_err(|e| e.to_string())) {
         Ok(pk) => {
-            let all: Vec<_> = pk.iter().flat_map(packets::spawns).collect();
+            let mut all: Vec<_> = pk.iter().flat_map(packets::spawns).collect();
+            ts2::scenefile::apply_all_spawns(&scenes, &mut all, &ngn);
             backdrop = pk.iter().find_map(packets::backdrop);
             backdrop_image = pk.iter().find_map(packets::backdrop_rgba);
             all_spawns = all.clone();
             let found: Vec<_> = all
                 .iter()
+                // Creature 0 is an empty slot (a spawn a scene file removed).
+                .filter(|s| s.creature != 0)
                 .filter_map(|s| ngn.creatures.iter().position(|c| c.id == s.creature as usize).map(|ci| (ci, s.pos.map(|v| v as f32))))
                 .collect();
             println!("{} spawns from {} ({} placeable)", all.len(), raw_path.display(), found.len());
@@ -5269,8 +5286,8 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     // tumble and disappear), so the static level leaves them out.
     let mut pickups = exe::level_number(level_path).and_then(|lv| {
         let dat = fs::read(scene_file(level_path, "dat")).ok()?;
-        match ts2::pickups::Pickups::new(lv, &dat, game_exe.as_ref()) {
-            Ok(p) => Some(p),
+        match ts2::scenefile::pickups(lv, &dat, game_exe.as_ref(), &scenes) {
+            Ok((p, _)) => Some(p),
             Err(e) => {
                 println!("no pickups: {e}");
                 None

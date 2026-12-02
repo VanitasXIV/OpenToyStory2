@@ -17,7 +17,9 @@ fn main() -> Result<(), String> {
     };
     let game = std::env::var_os("TS2_GAME_DIR").ok_or("set TS2_GAME_DIR to the game folder")?;
     let number: usize = number.parse().map_err(|_| "level must be a number")?;
-    let level = EditorLevel::load(std::path::Path::new(&game), number)?;
+    // TS2_EDITOR_MOD: a mod folder whose saved edits to show (as the editor would).
+    let mod_dir = std::env::var_os("TS2_EDITOR_MOD").map(std::path::PathBuf::from);
+    let level = EditorLevel::load(std::path::Path::new(&game), number, mod_dir.as_deref())?;
 
     let mut size = [1280u32, 720];
     let mut cam = start_camera(&level);

@@ -2284,6 +2284,7 @@ dependencies = [
  "eframe",
  "glam",
  "pollster",
+ "rfd",
  "ts2",
  "wgpu",
 ]
@@ -3401,6 +3402,7 @@ dependencies = [
  "embed-resource",
  "glam",
  "oxideav-mpeg12video",
+ "png",
  "pollster",
  "rodio",
  "serde",

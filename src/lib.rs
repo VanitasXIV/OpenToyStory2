@@ -47,6 +47,7 @@ pub mod png;
 pub mod rain;
 pub mod rewards;
 pub mod save;
+pub mod scenefile;
 pub mod scene;
 pub mod shadows;
 pub mod script;

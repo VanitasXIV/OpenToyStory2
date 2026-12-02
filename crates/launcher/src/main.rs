@@ -389,7 +389,7 @@ impl Launcher {
     fn mods_tab(&mut self, ui: &mut egui::Ui) {
         ui.heading("Mods");
         ui.label("Each mod is a folder with a mod.toml, kept outside the game. Tick the ones you want, then Play Full Game Modded (here or on Play) or use the Level Tester. Later mods override earlier ones.");
-        ui.label("The engine loads play-as mods (one character at a time). Replacing the game's files is coming later.");
+        ui.label("The engine loads play-as mods (one character at a time) and the Level Editor's mods. Replacing the game's files is coming later.");
         ui.horizontal(|ui| {
             ui.label(format!("Folder: {}", paths::mods_dir().display()));
             if ui.button("Open").clicked() {
@@ -407,6 +407,9 @@ impl Launcher {
         let mut changed = false;
         let mut swap = None;
         let count = self.config.mods.len();
+        // Scrolls when the list is longer than the window, keeping room for the play button.
+        let list_height = (ui.available_height() - 90.0).max(60.0);
+        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
         for i in 0..count {
             let entry = &mut self.config.mods[i];
             let found = self.found_mods.iter().find(|m| m.id() == entry.id);
@@ -440,6 +443,7 @@ impl Launcher {
                 }
             });
         }
+        });
         if let Some(i) = swap {
             self.config.mods.swap(i, i + 1);
             changed = true;
@@ -536,7 +540,10 @@ impl eframe::App for Launcher {
             Tab::LevelTester => self.level_tester_tab(ui),
             Tab::Editor => {
                 let game = self.config.game_dir.clone().filter(|_| self.game.is_ok());
-                if self.editor.ui(ui, frame, game.as_deref(), &mut self.config.level) {
+                let r = self.editor.ui(ui, frame, game.as_deref(), &paths::mods_dir(), &mut self.config.level);
+                if r.mods_changed {
+                    self.refresh();
+                } else if r.level_changed {
                     self.save();
                 }
             }

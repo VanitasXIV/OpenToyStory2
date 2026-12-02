@@ -50,16 +50,39 @@ pub fn decode(b: &[u8], key: Option<[u8; 3]>) -> Option<Image> {
         let src_row = if bottom_up { h - 1 - y } else { y };
         let row = b.get(data_off + src_row * row_bytes..data_off + (src_row + 1) * row_bytes)?;
         for x in 0..w {
-            let [r, g, bl] = match bpp {
-                24 => [row[3 * x + 2], row[3 * x + 1], row[3 * x]],
-                8 => *palette.get(row[x] as usize)?,
+            let ([r, g, bl], alpha) = match bpp {
+                24 => ([row[3 * x + 2], row[3 * x + 1], row[3 * x]], 255),
+                // 32-bit BGRA: only from mods' texture overrides (`encode_rgba32`).
+                32 => ([row[4 * x + 2], row[4 * x + 1], row[4 * x]], row[4 * x + 3]),
+                8 => (*palette.get(row[x] as usize)?, 255),
                 _ => return None,
             };
-            let a = if key == Some([r, g, bl]) { 0 } else { 255 };
+            let a = if key == Some([r, g, bl]) { 0 } else { alpha };
             rgba[(y * w + x) * 4..][..4].copy_from_slice(&[r, g, bl, a]);
         }
     }
     Some(Image { width: w as u32, height: h as u32, rgba })
+}
+
+/// `img` as an uncompressed 32-bit top-down BMP (BGRA, alpha kept), which `decode` reads back.
+/// Used to put a mod's PNG texture into a level's texture table in place of the original.
+pub fn encode_rgba32(img: &Image) -> Vec<u8> {
+    let pixels = img.rgba.len();
+    let mut b = Vec::with_capacity(54 + pixels);
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&((54 + pixels) as u32).to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(img.width as i32).to_le_bytes());
+    b.extend_from_slice(&(-(img.height as i32)).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(&[0; 24]);
+    for px in img.rgba.chunks_exact(4) {
+        b.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    b
 }
 
 #[cfg(test)]
@@ -84,5 +107,13 @@ mod tests {
         assert_eq!(&img.rgba[4..8], &[0, 0, 0, 255]); // black stays opaque
         assert_eq!(&img.rgba[8..12], &[0, 0, 255, 255]); // bottom-left blue
         assert_eq!(&img.rgba[12..16], &[0, 255, 0, 0]); // green key -> transparent
+    }
+
+    #[test]
+    fn rgba32_round_trip_keeps_alpha() {
+        let img = Image { width: 3, height: 2, rgba: (0..24).map(|i| (i * 10) as u8).collect() };
+        let back = decode(&encode_rgba32(&img), None).unwrap();
+        assert_eq!((back.width, back.height), (3, 2));
+        assert_eq!(back.rgba, img.rgba);
     }
 }

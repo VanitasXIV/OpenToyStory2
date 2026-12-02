@@ -152,23 +152,29 @@ mod. It edits one mod at a time (creating `mods/<id>/` if needed) and saves per-
 files:
 
 ```toml
-# mods/my-level-tweaks/scenes/level04.toml
-[[creature]]                    # an added creature
-type = "REX"                    # creatures.cfg name
-pos = [12852, 0, 959]           # level units
-facing = 277                    # degrees
-[[move]]                        # an existing spawn moved
-spawn = 17                      # index in level.raw's spawn list
-pos = [13000, 0, 1000]
-[[remove]]
-pickup = 42                     # index in the level's pickup list
-[[path]]                        # a replaced point list (level.dat type)
-kind = 12
-points = [[0, 0, 0], [100, 0, 0]]
+# mods/my-level-tweaks/scenes/level04.toml   (NN = the launcher's level number)
+[[spawn]]                       # an original spawn, changed (one entry per spawn)
+index = 17                      # index in level.raw's spawn list
+pos = [13000, 0, 1000]          # level units
+facing = 90.0                   # degrees (stored in 256 steps)
+type = "REX"                    # a creature name from this level's .ngn
+[[spawn]]
+index = 3
+remove = true                   # becomes an empty slot; indices never shift
+[[pickup]]                      # an original pickup (level.dat list 63 entry)
+index = 42
+id = 49                         # its type
+remove = true
+[[creature]]                    # an added creature (milestone 3)
+type = "REX"
+pos = [12852, 0, 959]
+facing = 277.0
 ```
 
-The engine applies these after loading the level's original lists, so they survive game
-updates and combine with other mods in load order.
+Implemented in `src/scenefile.rs` (Dec 2026, milestone 2). This replaced the first sketch's
+separate `[[move]]` / `[[remove]]` tables with one entry per object. Paths (`level.dat` lists)
+aren't editable yet. The engine applies these after loading the level's original lists, so they
+survive game updates and combine with other mods in load order.
 
 Decided Dec 2026: the editor is a section of the launcher ("Level Editor"), not a separate
 program. Its code is its own library, `crates/editor` (`opents2-editor`), built on the engine

@@ -92,11 +92,41 @@ pub struct Renderer {
     highlight_pipe: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
+    tex_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     /// The level's textures in `.ngn` order, then plain white (for untextured triangles).
     textures: Vec<wgpu::BindGroup>,
     batches: Vec<GpuBatch>,
+    /// Creatures and pickup markers, re-uploaded after edits.
+    actors: Vec<GpuBatch>,
     highlight: Option<GpuBatch>,
     pub target: Option<Target>,
+    /// The level's `texture_version` and `actor_version` last uploaded.
+    versions: (u64, u64),
+}
+
+fn texture_groups(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, level: &EditorLevel) -> Vec<wgpu::BindGroup> {
+    let white = ts2::bmp::Image { width: 1, height: 1, rgba: vec![255; 4] };
+    let mut images: Vec<ts2::bmp::Image> = level.ngn.textures.iter().map(|t| ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY)).unwrap_or_else(|| white.clone())).collect();
+    images.push(white);
+    images
+        .iter()
+        .map(|img| {
+            let size = wgpu::Extent3d { width: img.width.max(1), height: img.height.max(1), depth_or_array_layers: 1 };
+            let tex = device.create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: COLOR_FORMAT, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &img.rgba,
+            );
+            let view = tex.create_view(&Default::default());
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) }],
+            })
+        })
+        .collect()
 }
 
 fn upload(device: &wgpu::Device, b: &Batch, white: usize) -> Option<GpuBatch> {
@@ -176,30 +206,29 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let white = ts2::bmp::Image { width: 1, height: 1, rgba: vec![255; 4] };
-        let mut images: Vec<ts2::bmp::Image> = level.ngn.textures.iter().map(|t| ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY)).unwrap_or_else(|| white.clone())).collect();
-        images.push(white);
-        let textures = images
-            .iter()
-            .map(|img| {
-                let size = wgpu::Extent3d { width: img.width.max(1), height: img.height.max(1), depth_or_array_layers: 1 };
-                let tex = device.create_texture_with_data(
-                    queue,
-                    &wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: COLOR_FORMAT, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    &img.rgba,
-                );
-                let view = tex.create_view(&Default::default());
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &tex_layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
-                })
-            })
-            .collect::<Vec<_>>();
+        let textures = texture_groups(device, queue, &tex_layout, &sampler, level);
         let white = textures.len() - 1;
         let batches = level.geometry.iter().filter_map(|b| upload(device, b, white)).collect();
-        Renderer { opaque, alpha, additive, highlight_pipe, uniforms, uniform_group, textures, batches, highlight: None, target: None }
+        let actors = level.actors.iter().filter_map(|b| upload(device, b, white)).collect();
+        let versions = (level.texture_version, level.actor_version);
+        Renderer { opaque, alpha, additive, highlight_pipe, uniforms, uniform_group, tex_layout, sampler, textures, batches, actors, highlight: None, target: None, versions }
+    }
+
+    /// Re-uploads what the level's edits changed since the last call: textures, creatures and
+    /// pickups. True if anything was.
+    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, level: &EditorLevel) -> bool {
+        let mut changed = false;
+        if self.versions.0 != level.texture_version {
+            self.textures = texture_groups(device, queue, &self.tex_layout, &self.sampler, level);
+            changed = true;
+        }
+        if self.versions.1 != level.actor_version {
+            let white = self.textures.len() - 1;
+            self.actors = level.actors.iter().filter_map(|b| upload(device, b, white)).collect();
+            changed = true;
+        }
+        self.versions = (level.texture_version, level.actor_version);
+        changed
     }
 
     /// Sets the triangles drawn highlighted (none to clear).
@@ -248,7 +277,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.uniform_group, &[]);
             // Opaque first, then the blended ones over them.
             for pass_blend in [false, true] {
-                for b in self.batches.iter().filter(|b| (b.blend != Blend::Opaque) == pass_blend) {
+                for b in self.batches.iter().chain(&self.actors).filter(|b| (b.blend != Blend::Opaque) == pass_blend) {
                     pass.set_pipeline(match b.blend {
                         Blend::Opaque => &self.opaque,
                         Blend::Additive => &self.additive,

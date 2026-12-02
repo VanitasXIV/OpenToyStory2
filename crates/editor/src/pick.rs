@@ -139,8 +139,13 @@ impl PickSet {
     /// The nearest hit along `ray`. A box or sphere counts only where it is in front of every
     /// mesh triangle, so a creature behind a wall can't be clicked through it.
     pub fn pick(&self, ray: &Ray) -> Option<Hit> {
+        self.pick_where(ray, |_| true)
+    }
+
+    /// As [`pick`](Self::pick), among the targets `keep` accepts only.
+    pub fn pick_where(&self, ray: &Ray, keep: impl Fn(Target) -> bool) -> Option<Hit> {
         let mut best: Option<Hit> = None;
-        for item in &self.items {
+        for item in self.items.iter().filter(|i| keep(i.target)) {
             let closer = |t: f32, best: &Option<Hit>| best.is_none_or(|b| t < b.t);
             match &item.shape {
                 Shape::Mesh { min, max, tris, textures } => {
@@ -242,6 +247,19 @@ mod tests {
         assert_eq!(behind.pick(&r).unwrap().target, Target::Instance { layer: 0, index: 0 });
         let front = PickSet { items: vec![wall, creature(100.0)] };
         assert_eq!(front.pick(&r).unwrap().target, Target::Spawn(4));
+    }
+
+    #[test]
+    fn pick_where_sees_through_what_it_skips() {
+        let set = PickSet {
+            items: vec![
+                Pickable { target: Target::Spawn(0), shape: Shape::Sphere { centre: Vec3::new(0.0, 0.0, 100.0), radius: 30.0 } },
+                Pickable { target: Target::Instance { layer: 0, index: 1 }, shape: wall(300.0, 0) },
+            ],
+        };
+        let r = ray([0.0; 3], [0.0, 0.0, 1.0]);
+        assert_eq!(set.pick(&r).unwrap().target, Target::Spawn(0));
+        assert_eq!(set.pick_where(&r, |t| matches!(t, Target::Instance { .. })).unwrap().target, Target::Instance { layer: 0, index: 1 });
     }
 
     #[test]
