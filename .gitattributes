@@ -1,0 +1,13 @@
+# Text files use LF in the repository and the working tree (CRLF broke exact-match edits).
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.iss text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.bmp binary
+*.mp4 binary
+*.wav binary
