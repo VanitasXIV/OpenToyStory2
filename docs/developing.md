@@ -175,6 +175,7 @@ src/
   bin/ts2-viewer.rs   the game: wgpu renderer, winit window, rodio audio, input, glue
   bin/ts2-tool.rs     asset audit and exporters
 crates/launcher/      the launcher (`opents2`, egui)
+crates/editor/        the level editor, shown as the launcher's "Level Editor" section
 examples/             diagnostics (see Tools)
 tests/                integration tests against a real install
 mods/                 the example mods and the mod format's guide
@@ -298,10 +299,27 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 - Display settings: the options' graphics page has two extra rows, windowed or fullscreen and the resolution (window sizes up to the monitor's, 8K included; in fullscreen the monitor's own modes, or native for borderless). F11 / Alt+Enter toggle borderless fullscreen at any time, `--fullscreen` starts in it, and the choice is kept in `display.txt` beside the saves.
 - Saves go to `%APPDATA%\ts2-rust` instead of beside the game, which is usually read-only. They use the original's `Toy2NN.sav` format, so saves copy between the two.
 - Mods (opt-in, `--mod <dir>` or the launcher): `[play_as]` draws the player as another creature with Buzz's moves retargeted (Woody, with a revolver; Zurg's spring robot and the Tin Man as bouncing players); `[first_person]` turns first person into a shooter; `[skate]` puts Buzz on level 7's skateboard, drawn from clips the mod supplies. The default game is unchanged. See [mods/README.md](../mods/README.md).
+- Mods can also carry level editor output: `scenes/levelNN.toml` (spawns moved, turned, retyped or removed; pickups moved, retyped or removed) and `textures/levelNN/<name>.png` (a level texture replaced). Both apply only with the mod enabled; see `src/scenefile.rs`.
 
 ## Roadmap
 
 1. **Finish the port:** sign off levels 2–15 and close the known issues above.
 2. **Mods (OpenToyStory2 phase 3):** a layered virtual file system (mods over the game's data), asset overrides and scripted behaviour. Design in [opents2-design.md](opents2-design.md).
-3. **Level editor (phase 2):** `opents2-editor`, for placing objects, creatures, pickups and paths, saved as mod files.
+3. **Level editor (phase 2):** a "Level Editor" section of the launcher (code in `crates/editor`), for placing objects, creatures, pickups and paths, saved as mod files. Progress below.
+
+### Level editor progress
+
+The owner chose (Dec 2026) to make the editor a section of the launcher rather than an edit mode in `ts2-viewer` or a separate program; its code is the `opents2-editor` library in `crates/editor`, apart from the game. It uses the launcher's egui/wgpu, so it adds no new crates.
+
+- **Milestone 1, pick and inspect (read-only): done.** Choose a level and press Open. In the view, right-drag looks round, W/A/S/D/Q/E fly (Shift is faster), a left click selects and Escape clears. The inspector shows the selection's kind, its source (`.ngn` layer and instance, `.raw` spawn index, `.dat` list 63 entry) and its properties, including the texture under the cursor. Only the near set (layer 0) is shown and picked. Pickups show as markers (yellow coins, blue others); creatures are drawn unanimated at their spawns, facing 0, since the spawn bytes aren't decoded yet.
+  - Checks: unit tests in `crates/editor` (ray against triangles, boxes and spheres; nearest wins; a creature behind a wall can't be picked; a ray through a projected pixel; source indices kept). `examples/editor_shot.rs` renders a level headless, clicks a pixel and prints the inspector. It picked a floor piece, the ZURG3 spawn 28 and coin 11 in Level 1, and a piece in Level 4.
+  - The owner tried the launcher tab (view, mouse, keys, inspector) and signed milestone 1 off.
+- **Milestone 2, edit and save: built, waiting for the owner to try it.** The tab has a Mod picker (only mods the editor made, marked `[editor]` in `mod.toml`) with a New mod button, Save (Ctrl+S), Undo (Ctrl+Z) and Redo (Ctrl+Y). For a selected creature spawn: type (models in this level only), position, facing, Place at click (keeps its height above the floor), Delete, Reset. For a list 63 pickup: type (ids already in this level), position, Place at click, Delete, Reset. For a level piece: Replace texture… (a PNG, every surface using that texture) and Revert. A Changes list shows every edit with Revert, which is also how to get a deleted object back. Drags make one undo step.
+  - Saves go to `mods/<mod>/scenes/levelNN.toml` and `mods/<mod>/textures/levelNN/<name>.png`, NN being the launcher's level number. The game applies them on load when the mod is enabled (`src/scenefile.rs`, called from `ts2-viewer`'s `load`), and the editor applies them with the same code, so it shows what the game will load.
+  - Removing never shifts an index: a deleted spawn becomes an empty creature slot (id 0); a deleted pickup is marked taken and parked far above the level (as the game hides pickups), so scripts that show every collectable again can't bring it back within reach.
+  - Checks: unit tests (scene file round trip, applying to made-up lists, bad edits warn, undo/redo and drag coalescing, save only to editor mods, PNG and 32-bit BMP round trips) and two game-data tests on Level 1 (`tests/scenefile.rs`: a spawn moved and one removed, a pickup removed, a texture override). End to end: a scratch editor mod removing coin 11 in Level 1: the editor no longer picks it; `ts2-viewer --mod` reports the scene file.
+  - Not verified: how it plays in the game with edits (creatures moved or retyped behave as their new spot and type allow; scripts that address a removed spawn's slot are untested), and the tab's controls by hand.
+  - Risks to watch: deleting a token pickup may make a level impossible to finish; more than 64 spawns are cut to 64.
+- **Next: milestone 3, spawn.** A palette of this level's creatures and pickups, placed at the cursor. The scene format already has `[[creature]]` for added creatures; added pickups need a format addition.
+- Moving level pieces waits for the reshaping study (milestone 5), because collision comes from `TERRAIN.ALL`, not the render mesh.
 4. **Other platforms:** Linux and macOS packages; the engine's default game path must stop assuming `C:\`.

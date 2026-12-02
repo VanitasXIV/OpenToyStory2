@@ -47,6 +47,7 @@ enum Tab {
     GameFiles,
     Mods,
     LevelTester,
+    Editor,
     About,
 }
 
@@ -62,6 +63,8 @@ struct Launcher {
     running: Option<(Child, &'static str)>,
     status: String,
     logo: Option<egui::TextureHandle>,
+    /// The level editor section (crates/editor).
+    editor: opents2_editor::ui::EditorTab,
 }
 
 impl Launcher {
@@ -97,6 +100,7 @@ impl Launcher {
             running: None,
             status,
             logo,
+            editor: Default::default(),
         };
         me.refresh();
         if me.game.is_err() {
@@ -218,6 +222,7 @@ impl Launcher {
                 (Tab::GameFiles, "Game Files"),
                 (Tab::Mods, "Mods"),
                 (Tab::LevelTester, "Level Tester"),
+                (Tab::Editor, "Level Editor"),
                 (Tab::About, "About"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, name);
@@ -384,7 +389,7 @@ impl Launcher {
     fn mods_tab(&mut self, ui: &mut egui::Ui) {
         ui.heading("Mods");
         ui.label("Each mod is a folder with a mod.toml, kept outside the game. Tick the ones you want, then Play Full Game Modded (here or on Play) or use the Level Tester. Later mods override earlier ones.");
-        ui.label("The engine loads play-as mods (one character at a time). Replacing the game's files is coming later.");
+        ui.label("The engine loads play-as mods (one character at a time) and the Level Editor's mods. Replacing the game's files is coming later.");
         ui.horizontal(|ui| {
             ui.label(format!("Folder: {}", paths::mods_dir().display()));
             if ui.button("Open").clicked() {
@@ -402,6 +407,9 @@ impl Launcher {
         let mut changed = false;
         let mut swap = None;
         let count = self.config.mods.len();
+        // Scrolls when the list is longer than the window, keeping room for the play button.
+        let list_height = (ui.available_height() - 90.0).max(60.0);
+        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
         for i in 0..count {
             let entry = &mut self.config.mods[i];
             let found = self.found_mods.iter().find(|m| m.id() == entry.id);
@@ -435,6 +443,7 @@ impl Launcher {
                 }
             });
         }
+        });
         if let Some(i) = swap {
             self.config.mods.swap(i, i + 1);
             changed = true;
@@ -511,7 +520,7 @@ impl Launcher {
 }
 
 impl eframe::App for Launcher {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_running(ctx);
         self.poll_copy(ctx);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
@@ -529,6 +538,15 @@ impl eframe::App for Launcher {
             Tab::GameFiles => self.game_files_tab(ui),
             Tab::Mods => self.mods_tab(ui),
             Tab::LevelTester => self.level_tester_tab(ui),
+            Tab::Editor => {
+                let game = self.config.game_dir.clone().filter(|_| self.game.is_ok());
+                let r = self.editor.ui(ui, frame, game.as_deref(), &paths::mods_dir(), &mut self.config.level);
+                if r.mods_changed {
+                    self.refresh();
+                } else if r.level_changed {
+                    self.save();
+                }
+            }
             Tab::About => self.about_tab(ui),
         });
     }

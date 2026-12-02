@@ -93,6 +93,11 @@ pub fn level(number: usize) -> Option<&'static Level> {
     number.checked_sub(1).and_then(|i| LEVELS.get(i))
 }
 
+/// The campaign number (1–15, the launcher's order) of internal level `id`.
+pub fn number_of(id: usize) -> Option<usize> {
+    LEVELS.iter().find(|l| l.internal_id == id).map(|l| l.number)
+}
+
 /// The front end's scenes: the title and menus (0) and the level-select map (16).
 pub const FRONT: usize = 0;
 pub const HUB: usize = 16;

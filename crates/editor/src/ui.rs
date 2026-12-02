@@ -1,0 +1,550 @@
+//! The launcher's "Level Editor" tab: the editor's mod, the level, the 3D view and the inspector.
+//!
+//! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a
+//! left click selects what is under the cursor and Escape clears the selection. Delete removes
+//! the selected creature or pickup; Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use glam::{Vec2, Vec3};
+
+use crate::camera::Camera;
+use crate::level::{self, EditorLevel};
+use crate::pick::{Hit, Target};
+use crate::render::Renderer;
+
+/// World units a second.
+const FLY_SPEED: f32 = 6.0;
+/// Radians a point of mouse drag.
+const LOOK_SPEED: f32 = 0.005;
+
+struct Open {
+    level: EditorLevel,
+    renderer: Option<Renderer>,
+    texture: Option<egui::TextureId>,
+    cam: Camera,
+    selected: Option<Hit>,
+    /// The next left click in the view places the selection there.
+    placing: bool,
+}
+
+/// What the launcher should do after the tab drew.
+#[derive(Default)]
+pub struct TabResponse {
+    /// The chosen level changed (save the settings).
+    pub level_changed: bool,
+    /// A mod was made (rescan the mods).
+    pub mods_changed: bool,
+}
+
+#[derive(Default)]
+pub struct EditorTab {
+    open: Option<Open>,
+    /// The editor's mod: where edits load from and save to.
+    mod_dir: Option<PathBuf>,
+    new_mod_name: String,
+    message: Option<(bool, String)>,
+}
+
+/// Where the camera starts: at the player's start, a little above head height (stepping back
+/// from it can put the camera behind a wall), else above the middle of the level, looking down.
+pub fn start_camera(level: &EditorLevel) -> Camera {
+    if let Some((pos, yaw)) = level.start {
+        let mut cam = Camera::behind(pos, yaw, 0.0, 2.0);
+        cam.pitch = -0.15;
+        return cam;
+    }
+    let bounds = ts2::scene::bounds(&level.geometry);
+    let centre = bounds.map_or(Vec3::ZERO, |(lo, hi)| (Vec3::from(lo) + Vec3::from(hi)) / 2.0);
+    let mut cam = Camera::behind(centre, 0.0, 20.0, 20.0);
+    cam.pitch = -0.6;
+    cam
+}
+
+/// The editor's own mods in `mods_dir` (those with the `[editor]` mark), by folder name.
+fn editor_mods(mods_dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(mods_dir).map(|r| r.flatten().map(|e| e.path()).filter(|p| level::is_editor_mod(p)).collect()).unwrap_or_default();
+    out.sort();
+    out
+}
+
+fn folder_name(p: &Path) -> String {
+    p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+impl EditorTab {
+    /// Draws the tab. `game` is the checked game folder, `mods_dir` the launcher's mods folder,
+    /// `level` the chosen level (kept in the launcher's settings).
+    pub fn ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, game: Option<&Path>, mods_dir: &Path, level: &mut usize) -> TabResponse {
+        let mut resp = TabResponse::default();
+        let dirty = self.open.as_ref().is_some_and(|o| o.level.dirty());
+        self.shortcuts(ui);
+
+        ui.horizontal(|ui| {
+            ui.heading("Level Editor");
+            if dirty {
+                ui.colored_label(egui::Color32::from_rgb(230, 180, 60), "● unsaved changes");
+            }
+        });
+
+        // The mod the edits go to.
+        ui.horizontal(|ui| {
+            ui.label("Mod:");
+            let mods = editor_mods(mods_dir);
+            let shown = self.mod_dir.as_deref().map_or_else(|| "(none: edits can't be saved)".to_owned(), folder_name);
+            let mut picked = self.mod_dir.clone();
+            ui.add_enabled_ui(!dirty, |ui| {
+                egui::ComboBox::from_id_salt("editor mod").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut picked, None, "(none)");
+                    for m in &mods {
+                        ui.selectable_value(&mut picked, Some(m.clone()), folder_name(m));
+                    }
+                });
+            })
+            .response
+            .on_disabled_hover_text("Save or undo your changes before switching mods");
+            if picked != self.mod_dir {
+                self.mod_dir = picked;
+                self.reopen(game);
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.new_mod_name).hint_text("new mod name").desired_width(140.0));
+            if ui.add_enabled(!dirty && !self.new_mod_name.trim().is_empty(), egui::Button::new("New mod")).clicked() {
+                match level::create_editor_mod(mods_dir, &self.new_mod_name) {
+                    Ok(dir) => {
+                        self.message = Some((true, format!("Made mod {}. Enable it on the Mods tab to play with it.", folder_name(&dir))));
+                        self.mod_dir = Some(dir);
+                        self.new_mod_name.clear();
+                        resp.mods_changed = true;
+                        self.reopen(game);
+                    }
+                    Err(e) => self.message = Some((false, e)),
+                }
+            }
+        });
+
+        // The level, and saving.
+        ui.horizontal(|ui| {
+            let name = |n: usize| ts2::campaign::level(n).map_or_else(String::new, |l| format!("{n}. {}", l.name));
+            ui.label("Level:");
+            ui.add_enabled_ui(!dirty, |ui| {
+                egui::ComboBox::from_id_salt("editor level").selected_text(name(*level)).width(220.0).show_ui(ui, |ui| {
+                    for l in &ts2::campaign::LEVELS {
+                        resp.level_changed |= ui.selectable_value(level, l.number, name(l.number)).changed();
+                    }
+                });
+            });
+            let open_label = if self.open.as_ref().is_some_and(|o| o.level.number == *level) { "Reload" } else { "Open" };
+            if ui.add_enabled(game.is_some() && !dirty, egui::Button::new(open_label)).on_disabled_hover_text("Choose the game folder on the Game Files tab, and save or undo any changes").clicked()
+                && let Some(g) = game
+            {
+                self.open_level(g, *level);
+            }
+            ui.separator();
+            let can_save = dirty && self.mod_dir.is_some();
+            if ui.add_enabled(can_save, egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
+                self.save();
+            }
+            if let Some(o) = self.open.as_mut() {
+                if ui.add_enabled(o.level.can_undo(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+                    o.level.undo();
+                }
+                if ui.add_enabled(o.level.can_redo(), egui::Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
+                    o.level.redo();
+                }
+            }
+        });
+        if let Some((ok, m)) = &self.message {
+            let colour = if *ok { egui::Color32::from_rgb(110, 190, 110) } else { egui::Color32::from_rgb(220, 80, 60) };
+            ui.colored_label(colour, m);
+        }
+        let Some(open) = self.open.as_mut() else {
+            ui.add_space(12.0);
+            ui.label("Pick a mod (or make one) and a level, then press Open. Without a mod you can look and select, but not save.");
+            ui.label("In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a left click selects, Escape clears.");
+            return resp;
+        };
+        if let Some(h) = open.selected {
+            open.selected = open.level.still_there(h);
+        }
+
+        egui::SidePanel::right("editor inspector").resizable(true).default_width(320.0).show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| inspector(ui, open));
+        });
+        egui::CentralPanel::default().show_inside(ui, |ui| viewport(ui, frame, open));
+        resp
+    }
+
+    fn shortcuts(&mut self, ui: &mut egui::Ui) {
+        if ui.ctx().wants_keyboard_input() {
+            return;
+        }
+        let (save, undo, redo) = ui.input_mut(|i| {
+            let save = i.consume_key(egui::Modifiers::COMMAND, egui::Key::S);
+            let redo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            let undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+            (save, undo, redo)
+        });
+        if save && self.mod_dir.is_some() && self.open.as_ref().is_some_and(|o| o.level.dirty()) {
+            self.save();
+        }
+        if let Some(o) = self.open.as_mut() {
+            if undo {
+                o.level.undo();
+            }
+            if redo {
+                o.level.redo();
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        let (Some(o), Some(dir)) = (self.open.as_mut(), self.mod_dir.as_deref()) else { return };
+        self.message = Some(match o.level.save(dir) {
+            Ok(()) => (true, format!("Saved to {}.", folder_name(dir))),
+            Err(e) => (false, e),
+        });
+    }
+
+    /// Opens the current level again (after the mod changed), keeping the camera.
+    fn reopen(&mut self, game: Option<&Path>) {
+        if let (Some(o), Some(g)) = (&self.open, game) {
+            let (n, cam) = (o.level.number, o.cam);
+            self.open_level(g, n);
+            if let Some(o) = self.open.as_mut() {
+                o.cam = cam;
+            }
+        }
+    }
+
+    fn open_level(&mut self, game: &Path, number: usize) {
+        match EditorLevel::load(game, number, self.mod_dir.as_deref()) {
+            Ok(level) => {
+                let same = self.open.as_ref().is_some_and(|o| o.level.number == number);
+                let cam = match &self.open {
+                    Some(o) if same => o.cam,
+                    _ => start_camera(&level),
+                };
+                self.open = Some(Open { level, renderer: None, texture: None, cam, selected: None, placing: false });
+                self.message = None;
+            }
+            Err(e) => self.message = Some((false, e)),
+        }
+    }
+}
+
+fn xyz_editor(ui: &mut egui::Ui, v: &mut [i32; 3]) -> (bool, bool) {
+    let (mut changed, mut done) = (false, false);
+    ui.horizontal(|ui| {
+        for (k, label) in ["x", "y", "z"].iter().enumerate() {
+            let r = ui.add(egui::DragValue::new(&mut v[k]).speed(4.0).prefix(format!("{label} ")));
+            changed |= r.changed();
+            done |= r.drag_stopped() || r.lost_focus();
+        }
+    });
+    (changed, done)
+}
+
+fn inspector(ui: &mut egui::Ui, open: &mut Open) {
+    ui.heading("Selection");
+    match open.selected {
+        None => {
+            ui.label("Nothing selected. Left-click a level piece, a creature or a pickup.");
+        }
+        Some(hit) => {
+            ui.label(egui::RichText::new(open.level.name(hit.target)).strong());
+            egui::Grid::new("editor rows").num_columns(2).striped(true).show(ui, |ui| {
+                for (k, v) in open.level.inspect(hit.target, hit.texture) {
+                    ui.label(k);
+                    ui.add(egui::Label::new(v).wrap());
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            edit_controls(ui, open, hit);
+        }
+    }
+    ui.add_space(10.0);
+    changes(ui, open);
+    ui.add_space(8.0);
+    let lvl = &open.level;
+    let pieces = lvl.ngn.layers.first().map_or(0, |l| l.instances.len());
+    let creatures = lvl.spawns.iter().filter(|s| !s.removed()).count();
+    let pickups = lvl.pickups.iter().filter(|p| !p.removed).count();
+    ui.weak(format!("{pieces} level pieces, {creatures} creatures, {pickups} pickups."));
+}
+
+fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
+    let lvl = &mut open.level;
+    match hit.target {
+        Target::Spawn(i) => {
+            let Some(s) = lvl.spawns.get(i).cloned() else { return };
+            ui.label(egui::RichText::new("Edit").strong());
+            ui.horizontal(|ui| {
+                ui.label("Creature");
+                let mut id = s.creature;
+                egui::ComboBox::from_id_salt("spawn type").selected_text(lvl.creature_name(id)).show_ui(ui, |ui| {
+                    for (cid, name) in &lvl.creature_types {
+                        ui.selectable_value(&mut id, *cid, name);
+                    }
+                });
+                if id != s.creature {
+                    let name = lvl.creature_name(id);
+                    lvl.set_spawn_type(i, &name);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Position");
+                let mut pos = s.pos;
+                let (changed, done) = xyz_editor(ui, &mut pos);
+                if changed {
+                    lvl.set_spawn_pos(i, pos, Some(format!("spawn {i} pos")));
+                }
+                if done {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Facing");
+                let mut deg = s.facing_degrees();
+                let r = ui.add(egui::DragValue::new(&mut deg).speed(1.4).range(0.0..=358.6).suffix("°"));
+                if r.changed() {
+                    lvl.set_spawn_facing(i, deg, Some(format!("spawn {i} facing")));
+                }
+                if r.drag_stopped() || r.lost_focus() {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
+                if ui.button("Delete").on_hover_text("Delete key").clicked() {
+                    open.level.remove_spawn(i);
+                }
+                if i < open.level.original_spawns() && open.level.spawn_edited(i) && ui.button("Reset").on_hover_text("Undo every change to this spawn").clicked() {
+                    open.level.reset_spawn(i);
+                }
+            });
+        }
+        Target::Pickup(i) => {
+            let Some(p) = lvl.pickups.get(i).cloned() else { return };
+            if !p.from_list {
+                ui.weak("The engine adds this pickup itself; it can't be edited.");
+                return;
+            }
+            ui.label(egui::RichText::new("Edit").strong());
+            ui.horizontal(|ui| {
+                ui.label("Type");
+                let mut id = p.id;
+                let label = |id: u8, kind: &str| format!("{kind} (0x{id:02X})");
+                egui::ComboBox::from_id_salt("pickup type").selected_text(label(p.id, &p.kind)).show_ui(ui, |ui| {
+                    for (pid, kind) in &lvl.pickup_types {
+                        ui.selectable_value(&mut id, *pid, label(*pid, kind));
+                    }
+                });
+                if id != p.id {
+                    lvl.set_pickup_id(i, id);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Position");
+                let mut pos = p.pos;
+                let (changed, done) = xyz_editor(ui, &mut pos);
+                if changed {
+                    lvl.set_pickup_pos(i, pos, Some(format!("pickup {i} pos")));
+                }
+                if done {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
+                if ui.button("Delete").on_hover_text("Delete key").clicked() {
+                    open.level.remove_pickup(i);
+                }
+                if open.level.pickup_edited(i) && ui.button("Reset").clicked() {
+                    open.level.reset_pickup(i);
+                }
+            });
+        }
+        Target::Instance { .. } => {
+            let Some(t) = hit.texture else { return };
+            let name = lvl.texture_name(t);
+            ui.label(egui::RichText::new("Edit").strong());
+            ui.weak(format!("Replacing {name} changes every surface that uses it."));
+            ui.horizontal(|ui| {
+                if ui.button("Replace texture…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().set_title(format!("Replace {name}")).add_filter("PNG image", &["png"]).pick_file()
+                {
+                    match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| ts2::scenefile::decode_png(&b)) {
+                        Ok(img) => lvl.replace_texture(&name, img),
+                        Err(e) => {
+                            ui.colored_label(egui::Color32::RED, format!("{}: {e}", path.display()));
+                        }
+                    }
+                }
+                if lvl.doc.textures.contains_key(&name) && ui.button("Revert texture").clicked() {
+                    lvl.revert_texture(&name);
+                }
+            });
+            ui.weak("Moving level pieces comes later: their collision is separate data.");
+        }
+    }
+}
+
+/// Every edit, each with a way back: the only way to get a deleted object back besides undo.
+fn changes(ui: &mut egui::Ui, open: &mut Open) {
+    let lvl = &mut open.level;
+    let scene = lvl.doc.scene.clone();
+    let textures: Vec<String> = lvl.doc.textures.keys().cloned().collect();
+    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + textures.len();
+    egui::CollapsingHeader::new(format!("Changes ({n})")).default_open(true).show(ui, |ui| {
+        if n == 0 {
+            ui.weak("None yet.");
+        }
+        for s in &scene.spawns {
+            let mut what = Vec::new();
+            if s.remove {
+                what.push("deleted".to_owned());
+            }
+            if let Some(t) = &s.creature {
+                what.push(format!("now {t}"));
+            }
+            if s.pos.is_some() {
+                what.push("moved".into());
+            }
+            if s.facing.is_some() {
+                what.push("turned".into());
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("Revert").clicked() {
+                    lvl.reset_spawn(s.index);
+                }
+                let r = ui.link(format!("Spawn {}: {}", s.index, what.join(", ")));
+                if r.clicked() && !s.remove {
+                    open.selected = Some(Hit { target: Target::Spawn(s.index), t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+                }
+            });
+        }
+        for p in &scene.pickups {
+            let mut what = Vec::new();
+            if p.remove {
+                what.push("deleted".to_owned());
+            }
+            if let Some(id) = p.id {
+                what.push(format!("now 0x{id:02X}"));
+            }
+            if p.pos.is_some() {
+                what.push("moved".into());
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("Revert").clicked() {
+                    lvl.reset_pickup(p.index);
+                }
+                let r = ui.link(format!("Pickup {}: {}", p.index, what.join(", ")));
+                if r.clicked() && !p.remove {
+                    open.selected = Some(Hit { target: Target::Pickup(p.index), t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+                }
+            });
+        }
+        for name in &textures {
+            ui.horizontal(|ui| {
+                if ui.small_button("Revert").clicked() {
+                    lvl.revert_texture(name);
+                }
+                ui.label(format!("Texture {name}: replaced"));
+            });
+        }
+    });
+}
+
+fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
+    let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    let Some(rs) = frame.wgpu_render_state() else {
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "The 3D view needs the wgpu renderer.", egui::FontId::proportional(16.0), egui::Color32::GRAY);
+        return;
+    };
+    let ppp = ui.ctx().pixels_per_point();
+    let px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
+
+    // Looking and flying.
+    if response.dragged_by(egui::PointerButton::Secondary) {
+        let d = response.drag_delta();
+        open.cam.look(d.x * LOOK_SPEED, -d.y * LOOK_SPEED);
+    }
+    let mut moving = false;
+    if response.hovered() && !ui.ctx().wants_keyboard_input() {
+        let (dt, step, escape, delete) = ui.input(|i| {
+            let k = |key| if i.key_down(key) && !i.modifiers.command { 1.0 } else { 0.0 };
+            let fast = if i.modifiers.shift { 4.0 } else { 1.0 };
+            let step = Vec3::new(k(egui::Key::D) - k(egui::Key::A), k(egui::Key::E) - k(egui::Key::Q), k(egui::Key::W) - k(egui::Key::S)) * fast;
+            (i.stable_dt.min(0.1), step, i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
+        });
+        if step != Vec3::ZERO {
+            open.cam.fly(step * FLY_SPEED * dt);
+            moving = true;
+        }
+        if escape {
+            open.selected = None;
+            open.placing = false;
+        }
+        if delete {
+            match open.selected.map(|h| h.target) {
+                Some(Target::Spawn(i)) => open.level.remove_spawn(i),
+                Some(Target::Pickup(i)) if open.level.pickups.get(i).is_some_and(|p| p.from_list) => open.level.remove_pickup(i),
+                _ => {}
+            }
+        }
+    }
+
+    // Selecting, or placing the selection.
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let at = Vec2::new((pos.x - rect.min.x) * ppp, (pos.y - rect.min.y) * ppp);
+        let ray = open.cam.ray(at, Vec2::new(px[0] as f32, px[1] as f32));
+        match (open.placing, open.selected.map(|h| h.target)) {
+            (true, Some(target)) => {
+                if let Some(p) = open.level.drop_point(target, &ray) {
+                    match target {
+                        Target::Spawn(i) => open.level.set_spawn_pos(i, p, None),
+                        Target::Pickup(i) => open.level.set_pickup_pos(i, p, None),
+                        Target::Instance { .. } => {}
+                    }
+                }
+                open.placing = false;
+            }
+            _ => {
+                open.selected = open.level.picks.pick(&ray);
+                open.placing = false;
+            }
+        }
+    }
+
+    let renderer = open.renderer.get_or_insert_with(|| Renderer::new(&rs.device, &rs.queue, &open.level));
+    renderer.sync(&rs.device, &rs.queue, &open.level);
+    // The highlight follows the selection as it's edited.
+    let tris = open.selected.map_or(&[][..], |h| open.level.outline(h.target));
+    renderer.set_highlight(&rs.device, tris);
+
+    if renderer.resize(&rs.device, px) {
+        let target = renderer.target.as_ref().expect("resized");
+        let mut egui_renderer = rs.renderer.write();
+        match open.texture {
+            Some(id) => egui_renderer.update_egui_texture_from_wgpu_texture(&rs.device, &target.view, wgpu::FilterMode::Linear, id),
+            None => open.texture = Some(egui_renderer.register_native_texture(&rs.device, &target.view, wgpu::FilterMode::Linear)),
+        }
+    }
+    renderer.render(&rs.device, &rs.queue, &open.cam);
+    if let Some(id) = open.texture {
+        ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    let hint = if open.placing { "Click the floor to place the selection (Escape cancels)" } else { "" };
+    ui.painter().text(rect.left_top() + egui::vec2(6.0, 6.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(14.0), egui::Color32::from_rgb(255, 220, 120));
+    ui.painter().text(rect.left_bottom() + egui::vec2(6.0, -6.0), egui::Align2::LEFT_BOTTOM, open.cam.to_fix(), egui::FontId::monospace(11.0), egui::Color32::from_gray(200));
+    if open.placing {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if moving || response.dragged() {
+        ui.ctx().request_repaint();
+    }
+}

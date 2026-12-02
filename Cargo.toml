@@ -11,8 +11,8 @@ build = "build.rs"
 # OpenToyStory2: the engine stays this root crate for now; the launcher (and later the editor
 # and modding crates) live under crates/. See docs/opents2-design.md.
 [workspace]
-members = [".", "crates/launcher"]
-default-members = [".", "crates/launcher"]
+members = [".", "crates/launcher", "crates/editor"]
+default-members = [".", "crates/launcher", "crates/editor"]
 
 [lib]
 path = "src/lib.rs"
@@ -29,6 +29,8 @@ path = "src/bin/ts2-viewer.rs"
 bytemuck = { version = "1.21", features = ["derive"] }
 glam = "0.29"
 oxideav-mpeg12video = "0.0.13"
+# Mods' texture overrides (textures/levelNN/<name>.png); already built for eframe.
+png = "0.18"
 pollster = "0.4"
 rodio = { version = "0.19", default-features = false }
 serde = { version = "1", features = ["derive"] }

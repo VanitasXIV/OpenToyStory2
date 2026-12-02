@@ -38,6 +38,18 @@ pub struct Manifest {
     /// Buzz on a skateboard, `[skate]`.
     #[serde(default)]
     pub skate: Option<SkateMod>,
+    /// `[editor]`: the level editor made this mod, and it writes only to mods marked so.
+    #[serde(default)]
+    pub editor: Option<EditorMark>,
+}
+
+/// The level editor's mark on a mod it made (`[editor]` in `mod.toml`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditorMark {
+    /// The mark's format, 1.
+    #[serde(default)]
+    pub version: u32,
 }
 
 /// Deviation (mod): `[skate]`: Buzz rides a skateboard. B gets on and off (off it he is Buzz as
