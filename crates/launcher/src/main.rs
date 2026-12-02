@@ -47,6 +47,7 @@ enum Tab {
     GameFiles,
     Mods,
     LevelTester,
+    Editor,
     About,
 }
 
@@ -62,6 +63,8 @@ struct Launcher {
     running: Option<(Child, &'static str)>,
     status: String,
     logo: Option<egui::TextureHandle>,
+    /// The level editor section (crates/editor).
+    editor: opents2_editor::ui::EditorTab,
 }
 
 impl Launcher {
@@ -97,6 +100,7 @@ impl Launcher {
             running: None,
             status,
             logo,
+            editor: Default::default(),
         };
         me.refresh();
         if me.game.is_err() {
@@ -218,6 +222,7 @@ impl Launcher {
                 (Tab::GameFiles, "Game Files"),
                 (Tab::Mods, "Mods"),
                 (Tab::LevelTester, "Level Tester"),
+                (Tab::Editor, "Level Editor"),
                 (Tab::About, "About"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, name);
@@ -511,7 +516,7 @@ impl Launcher {
 }
 
 impl eframe::App for Launcher {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_running(ctx);
         self.poll_copy(ctx);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
@@ -529,6 +534,12 @@ impl eframe::App for Launcher {
             Tab::GameFiles => self.game_files_tab(ui),
             Tab::Mods => self.mods_tab(ui),
             Tab::LevelTester => self.level_tester_tab(ui),
+            Tab::Editor => {
+                let game = self.config.game_dir.clone().filter(|_| self.game.is_ok());
+                if self.editor.ui(ui, frame, game.as_deref(), &mut self.config.level) {
+                    self.save();
+                }
+            }
             Tab::About => self.about_tab(ui),
         });
     }

@@ -1,0 +1,21 @@
+[package]
+name = "opents2-editor"
+version = "0.1.0"
+edition = "2024"
+description = "OpenToyStory2 level editor: picking, inspection and the 3D view, shown as a section of the launcher"
+publish = false
+license = "MIT"
+repository = "https://github.com/opents2-project/OpenToyStory2"
+
+[lib]
+path = "src/lib.rs"
+
+# Every crate here is already in the workspace (the engine uses wgpu, glam and bytemuck;
+# the launcher uses eframe), so the editor adds no new dependency to the build.
+[dependencies]
+ts2 = { path = "../.." }
+bytemuck = { version = "1.21", features = ["derive"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu"] }
+glam = "0.29"
+pollster = "0.4"
+wgpu = "24.0"

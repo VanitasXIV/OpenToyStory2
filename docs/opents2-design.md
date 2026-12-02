@@ -43,7 +43,7 @@ tests depend on its layout):
 crates/engine     today's src/ (formats, game, rendering, the viewer)   — move when the editor needs it as a library
 crates/vfs        the layered file system (§3)                          — the first modding step
 crates/modding    manifests, load order, resolution (from launcher/src/mods.rs)
-crates/editor     opents2-editor: free camera + placement, saves mod files
+crates/editor     opents2-editor: the launcher's Level Editor section; saves mod files (exists)
 crates/launcher   opents2
 ```
 
@@ -168,8 +168,11 @@ points = [[0, 0, 0], [100, 0, 0]]
 ```
 
 The engine applies these after loading the level's original lists, so they survive game
-updates and combine with other mods in load order. The editor runs as its own program
-(`opents2-editor`, launched from the launcher) built on the engine library, like OpenMW-CS.
+updates and combine with other mods in load order.
+
+Decided Dec 2026: the editor is a section of the launcher ("Level Editor"), not a separate
+program. Its code is its own library, `crates/editor` (`opents2-editor`), built on the engine
+library and kept apart from the launcher's other tabs and from `ts2-viewer`.
 
 ## 5. Phase 3 modding notes
 

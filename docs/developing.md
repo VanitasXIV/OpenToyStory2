@@ -175,6 +175,7 @@ src/
   bin/ts2-viewer.rs   the game: wgpu renderer, winit window, rodio audio, input, glue
   bin/ts2-tool.rs     asset audit and exporters
 crates/launcher/      the launcher (`opents2`, egui)
+crates/editor/        the level editor, shown as the launcher's "Level Editor" section
 examples/             diagnostics (see Tools)
 tests/                integration tests against a real install
 mods/                 the example mods and the mod format's guide
@@ -303,5 +304,14 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 
 1. **Finish the port:** sign off levels 2–15 and close the known issues above.
 2. **Mods (OpenToyStory2 phase 3):** a layered virtual file system (mods over the game's data), asset overrides and scripted behaviour. Design in [opents2-design.md](opents2-design.md).
-3. **Level editor (phase 2):** `opents2-editor`, for placing objects, creatures, pickups and paths, saved as mod files.
+3. **Level editor (phase 2):** a "Level Editor" section of the launcher (code in `crates/editor`), for placing objects, creatures, pickups and paths, saved as mod files. Progress below.
+
+### Level editor progress
+
+The owner chose (Dec 2026) to make the editor a section of the launcher rather than an edit mode in `ts2-viewer` or a separate program; its code is the `opents2-editor` library in `crates/editor`, apart from the game. It uses the launcher's egui/wgpu, so it adds no new crates.
+
+- **Milestone 1, pick and inspect (read-only): done.** Choose a level and press Open. In the view, right-drag looks round, W/A/S/D/Q/E fly (Shift is faster), a left click selects and Escape clears. The inspector shows the selection's kind, its source (`.ngn` layer and instance, `.raw` spawn index, `.dat` list 63 entry) and its properties, including the texture under the cursor. Only the near set (layer 0) is shown and picked. Pickups show as markers (yellow coins, blue others); creatures are drawn unanimated at their spawns, facing 0, since the spawn bytes aren't decoded yet.
+  - Checks: unit tests in `crates/editor` (ray against triangles, boxes and spheres; nearest wins; a creature behind a wall can't be picked; a ray through a projected pixel; source indices kept). `examples/editor_shot.rs` renders a level headless, clicks a pixel and prints the inspector. It picked a floor piece, the ZURG3 spawn 28 and coin 11 in Level 1, and a piece in Level 4.
+  - The owner tried the launcher tab (view, mouse, keys, inspector) and signed milestone 1 off.
+- **Next: milestone 2, edit and save.** Moving, deleting and changing the type of creatures and pickups; texture swaps by name (`textures/levelNN/<name>.png`); saving to `mods/<editor mod>/scenes/levelNN.toml` (design §4); undo and redo. The engine must also learn to apply scene files and texture overrides, which nothing reads yet. Moving level pieces waits for the reshaping study, because collision comes from `TERRAIN.ALL`, not the render mesh.
 4. **Other platforms:** Linux and macOS packages; the engine's default game path must stop assuming `C:\`.

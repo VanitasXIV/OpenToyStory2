@@ -2277,11 +2277,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opents2-editor"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "glam",
+ "pollster",
+ "ts2",
+ "wgpu",
+]
+
+[[package]]
 name = "opents2-launcher"
 version = "0.1.0"
 dependencies = [
  "eframe",
  "embed-resource",
+ "opents2-editor",
  "rfd",
  "serde",
  "toml 0.8.23",
