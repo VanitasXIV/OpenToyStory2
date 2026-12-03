@@ -23,6 +23,9 @@ pub struct Sample {
     pub data: Vec<i16>,
 }
 
+/// Slots of another level's samples follow that level's id times this (`SoundBank::lend`).
+const LENT: u16 = 0x400;
+
 pub struct SoundBank {
     pub level: usize,
     slots: HashMap<u16, Sample>,
@@ -158,12 +161,17 @@ pub fn parse_wav(b: &[u8]) -> Option<Sample> {
     Some(Sample { rate, data: frames })
 }
 
+/// The sample files in `sfx_dir` by lower-case name.
+fn sample_files(sfx_dir: &Path) -> HashMap<String, std::path::PathBuf> {
+    std::fs::read_dir(sfx_dir)
+        .map(|d| d.flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path())).collect())
+        .unwrap_or_default()
+}
+
 impl SoundBank {
     /// Loads the level's samples from `sfx_dir` (`data\sfx`). Missing files are skipped.
     pub fn load(exe: &Exe, sfx_dir: &Path, level: usize) -> Result<SoundBank, Error> {
-        let files: HashMap<String, std::path::PathBuf> = std::fs::read_dir(sfx_dir)
-            .map(|d| d.flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path())).collect())
-            .unwrap_or_default();
+        let files = sample_files(sfx_dir);
         let mut slots = HashMap::new();
         for (slot, name) in slot_names(exe, level)? {
             let Some(path) = files.get(&format!("{}.wav", name.to_ascii_lowercase())) else { continue };
@@ -183,6 +191,38 @@ impl SoundBank {
         Ok(SoundBank { level, slots, exe_defs, remap, db_table, jingles: jingles(exe) })
     }
 
+    /// Deviation (mod): adds the samples of other levels (internal ids) that differ from this
+    /// one's. A sound id with a level in its high byte then plays as it does in that level.
+    pub fn lend(&mut self, exe: &Exe, sfx_dir: &Path, levels: impl Iterator<Item = u8>) {
+        let levels: std::collections::BTreeSet<u8> = levels.collect();
+        if levels.is_empty() {
+            return;
+        }
+        let files = sample_files(sfx_dir);
+        let own: HashMap<u16, String> = slot_names(exe, self.level).unwrap_or_default().into_iter().collect();
+        for level in levels {
+            for (slot, name) in slot_names(exe, level as usize).unwrap_or_default() {
+                if slot >= LENT || own.get(&slot) == Some(&name) {
+                    continue;
+                }
+                let Some(path) = files.get(&format!("{}.wav", name.to_ascii_lowercase())) else { continue };
+                if let Some(s) = std::fs::read(path).ok().and_then(|b| parse_wav(&b)) {
+                    self.slots.insert(level as u16 * LENT + slot, s);
+                }
+            }
+        }
+    }
+
+    /// Sound `id`'s table entry, and the level it is played as in (its high byte, else this one).
+    fn def(&self, id: u16) -> Option<(&[i16; 8], usize)> {
+        let level = match (id >> 8) as usize {
+            0 => self.level,
+            n if n <= 16 => n,
+            _ => return None,
+        };
+        Some((self.exe_defs.get((id & 0xFF) as usize)?, level))
+    }
+
     pub fn sample_count(&self) -> usize {
         self.slots.len()
     }
@@ -199,14 +239,17 @@ impl SoundBank {
 
     /// The sample slot sound `id` plays in this level, as 0x49E660 resolves it.
     pub fn sound_slot(&self, id: u16) -> Option<u16> {
-        let def = self.exe_defs.get(id as usize)?;
+        let (def, level) = self.def(id)?;
         let mut slot = def[0] as u16;
         if slot & 0x4000 != 0 {
             // Pairs of (level, slot) from word (slot & 0x3FFF) of the remap area.
             let start = (slot & 0x3FFF) as usize / 2;
-            slot = self.remap.get(start..)?.iter().take(32).find(|(lv, _)| *lv as usize == self.level)?.1 as u16;
+            slot = self.remap.get(start..)?.iter().take(32).find(|(lv, _)| *lv as usize == level)?.1 as u16;
         }
-        let slot = slot & 0x7FFF;
+        let mut slot = slot & 0x7FFF;
+        if level != self.level && self.slots.contains_key(&(level as u16 * LENT + slot)) {
+            slot += level as u16 * LENT;
+        }
         (slot != 0).then_some(slot)
     }
 
@@ -214,11 +257,11 @@ impl SoundBank {
     /// 0x4A3980, which loops one buffer per owner, keeps it going while the owner plays it again
     /// each tick, and lets 0x4A3BE0 stop it 16 ticks after the last time.
     pub fn is_owned(&self, id: u16) -> bool {
-        let Some(def) = self.exe_defs.get(id as usize) else { return false };
+        let Some((def, level)) = self.def(id) else { return false };
         let mut word = def[0] as u16;
         if word & 0x4000 != 0 {
             let start = (word & 0x3FFF) as usize / 2;
-            match self.remap.get(start..).and_then(|r| r.iter().take(32).find(|(lv, _)| *lv as usize == self.level)) {
+            match self.remap.get(start..).and_then(|r| r.iter().take(32).find(|(lv, _)| *lv as usize == level)) {
                 Some(&(_, w)) => word = w as u16,
                 None => return false,
             }
@@ -228,7 +271,7 @@ impl SoundBank {
 
     /// The sample and its (left, right) volumes for sound `id`, as 0x49E660 resolves them.
     pub fn sound(&self, id: u16) -> Option<(&Sample, i32, i32)> {
-        let def = self.exe_defs.get(id as usize)?;
+        let (def, _) = self.def(id)?;
         Some((self.slots.get(&self.sound_slot(id)?)?, def[2] as i32, def[3] as i32))
     }
 

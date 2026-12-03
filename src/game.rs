@@ -554,6 +554,30 @@ impl World {
         self
     }
 
+    /// Deviation (mod): adds level pieces to the collision (`pieces`).
+    pub fn add_solids(&mut self, solids: &[crate::pieces::Solid]) {
+        for &[a, b, c] in solids {
+            let mut n = (b - a).cross(c - a).normalize_or_zero();
+            if n == Vec3::ZERO {
+                continue;
+            }
+            // Upwards, so it counts as a floor.
+            if n.y > 0.0 {
+                n = -n;
+            }
+            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+            for cx in cell(lo.x)..=cell(hi.x) {
+                for cz in cell(lo.z)..=cell(hi.z) {
+                    self.grid.entry((cx, cz)).or_default().push(self.tris.len() as u32);
+                }
+            }
+            self.tris.push(Tri { a, b, c, n, two_sided: true, obj: NO_OBJECT });
+            self.lo = self.lo.min(lo);
+            self.hi = self.hi.max(hi);
+            self.lowest = self.lowest.max(hi.y);
+        }
+    }
+
     /// Plain triangles, two-sided, normals from the winding.
     pub fn from_triangles(tris: Vec<[Vec3; 3]>) -> World {
         let tris = tris

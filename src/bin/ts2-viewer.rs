@@ -334,21 +334,7 @@ fn find_creature(ngn: &mut ngn::Ngn, game: Option<&std::path::Path>, want: &str,
         let Some(g) = fs::read(&f).ok().and_then(|b| ngn::parse(&b).ok()) else { continue };
         let Some(i) = by_name(&g) else { continue };
         println!("play_as: model {want} from {}", f.display());
-        let mut creature = g.creatures[i].clone();
-        // Textures are looked up by name in the level's table: bring the creature's own,
-        // under a prefix.
-        let mut rename = |name: &mut String| {
-            if let Some(t) = g.textures.iter().find(|t| t.name == *name) {
-                let new = format!("{prefix}{}", t.name);
-                if !ngn.textures.iter().any(|x| x.name == new) {
-                    ngn.textures.push(ngn::Texture { name: new.clone(), bmp: t.bmp.clone() });
-                }
-                *name = new;
-            }
-        };
-        creature.nodes.iter_mut().filter_map(|n| n.mesh.as_mut()).flat_map(|m| m.textures.iter_mut()).for_each(&mut rename);
-        creature.shared_textures.iter_mut().for_each(&mut rename);
-        return Some(creature);
+        return Some(ts2::guests::lend(ngn, &g, i, prefix));
     }
     None
 }
@@ -3277,10 +3263,10 @@ impl Viewer {
                         let t = anim.map_or(0.0, |a| (c.time as f32 / 65536.0).min((a.frame_count.max(1) - 1) as f32));
                         let r = |a: i32| a as f32 / 4096.0 * std::f32::consts::TAU;
                         let angles = [r(c.angles[0]), r(c.angles[1]) + self.player_yaw_offset, r(c.angles[2])];
-                        let s = c.scale as f32 / 4096.0;
+                        let s = c.scale as f32 / 4096.0 * c.size;
                         let mut cb = match c.scale_y {
-                            Some(y) => scene::creature_batches_scaled_xyz(&self.ngn, &self.ngn.creatures[ci], pos, angles, [s, y as f32 / 4096.0, s], anim.map(|a| (a, t))),
-                            None if c.scale == 0x1000 => scene::creature_batches_turned(&self.ngn, &self.ngn.creatures[ci], pos, angles, anim.map(|a| (a, t))),
+                            Some(y) => scene::creature_batches_scaled_xyz(&self.ngn, &self.ngn.creatures[ci], pos, angles, [s, y as f32 / 4096.0 * c.size, s], anim.map(|a| (a, t))),
+                            None if s == 1.0 => scene::creature_batches_turned(&self.ngn, &self.ngn.creatures[ci], pos, angles, anim.map(|a| (a, t))),
                             None => scene::creature_batches_scaled(&self.ngn, &self.ngn.creatures[ci], pos, angles, s, anim.map(|a| (a, t))),
                         };
                         // +0x34: lit up in the light colour (a hurt boss's flash at 0x2000, double
@@ -3522,6 +3508,7 @@ impl Viewer {
         if !gfx.isolate {
             scene::merge(&mut batches, self.lasers.beams_batches(Vec3::from(world_to_game(self.cam.pos)), self.beam_sprite));
         }
+        // (A scene file's extra pickups aren't gated by room: their room is their original's.)
         // Special objects at their current transforms, drawn with their own layer as 0x4CDDD0
         // draws every instance: layer 1 (low detail) before the depth clear, layer 0 after.
         // Their billboards join that layer's.
@@ -3534,7 +3521,7 @@ impl Viewer {
             if gfx.isolate && self.isolate != Some(id as i32) {
                 continue;
             }
-            if !special_in_view(&self.ngn, s, if self.cull.is_some() { rooms } else { u64::MAX }, eye, self.detail.clamp(0, 2) as usize) {
+            if !special_in_view(&self.ngn, s, if self.cull.is_some() && id < ts2::pickups::COPIES { rooms } else { u64::MAX }, eye, self.detail.clamp(0, 2) as usize) {
                 continue;
             }
             let far = s.layer != 0;
@@ -5236,6 +5223,16 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     if !scenes.is_empty() {
         println!("{} scene file(s) from mods", scenes.len());
     }
+    // Deviation (mod): creatures scene files bring from other levels.
+    let mut guests = ts2::guests::Guests::default();
+    if let Some(game) = std::path::Path::new(path).ancestors().nth(3) {
+        guests.gather(&mut ngn, game, &scenes);
+    }
+    // Deviation (mod): level pieces scene files add or change.
+    let (solids, warnings) = ts2::pieces::apply(&mut ngn, &scenes);
+    for w in warnings {
+        eprintln!("scene file: {w}");
+    }
     // Deviation (mod): a play-as creature's textures join the level's table before it is uploaded.
     let play_as = build_play_as(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
     let skate = build_skate(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
@@ -5254,7 +5251,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     let spawns: Vec<(usize, [f32; 3])> = match fs::read(&raw_path).map_err(|e| e.to_string()).and_then(|b| packets::parse(&b).map_err(|e| e.to_string())) {
         Ok(pk) => {
             let mut all: Vec<_> = pk.iter().flat_map(packets::spawns).collect();
-            ts2::scenefile::apply_all_spawns(&scenes, &mut all, &ngn);
+            ts2::scenefile::apply_all_spawns(&scenes, &mut all, &ngn, &guests);
             backdrop = pk.iter().find_map(packets::backdrop);
             backdrop_image = pk.iter().find_map(packets::backdrop_rgba);
             all_spawns = all.clone();
@@ -5317,7 +5314,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
                 None
             }
         });
-    let world = match &terrain {
+    let mut world = match &terrain {
         Some(t) => {
             println!("collision from the original terrain file ({} objects; K shows it)", t.objects.len());
             game::World::from_terrain(t)
@@ -5327,6 +5324,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
             game::World::from_batches(&level)
         }
     };
+    world.add_solids(&solids);
     // The game's random bytes (data/rand.dat, next to the levelNN folders): idle fidgets.
     let random_table = std::path::Path::new(path).parent().and_then(|d| d.parent()).and_then(|d| std::fs::read(d.join("rand.dat")).ok());
     // Poles and ropes from the level's .dat file (list 61).
@@ -5352,6 +5350,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     if let (Some(cr), Some(data)) = (creatures.as_mut(), std::path::Path::new(path).parent().and_then(|d| d.parent())) {
         cr.load_shapes(data);
         cr.load_animations(&ngn);
+        cr.homes = guests.homes.clone();
     }
 
     // Pushable boxes and the level script, selected by executable ID.
@@ -5383,7 +5382,10 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     let audio = game_exe.as_ref().zip(exe::level_number(level_path)).filter(|_| !SILENT.load(std::sync::atomic::Ordering::Relaxed)).and_then(|(e, level)| {
         let sfx = level_path.parent()?.parent()?.join("sfx");
         let bank = match ts2::audio::SoundBank::load(e, &sfx, level) {
-            Ok(b) => b,
+            Ok(mut b) => {
+                b.lend(e, &sfx, guests.homes.values().copied());
+                b
+            }
             Err(err) => {
                 println!("no sound: {err}");
                 return None;

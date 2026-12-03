@@ -101,8 +101,8 @@ pub struct Renderer {
     actors: Vec<GpuBatch>,
     highlight: Option<GpuBatch>,
     pub target: Option<Target>,
-    /// The level's `texture_version` and `actor_version` last uploaded.
-    versions: (u64, u64),
+    /// The level's `texture_version`, `actor_version` and `geometry_version` last uploaded.
+    versions: (u64, u64, u64),
 }
 
 fn texture_groups(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, level: &EditorLevel) -> Vec<wgpu::BindGroup> {
@@ -210,7 +210,7 @@ impl Renderer {
         let white = textures.len() - 1;
         let batches = level.geometry.iter().filter_map(|b| upload(device, b, white)).collect();
         let actors = level.actors.iter().filter_map(|b| upload(device, b, white)).collect();
-        let versions = (level.texture_version, level.actor_version);
+        let versions = (level.texture_version, level.actor_version, level.geometry_version);
         Renderer { opaque, alpha, additive, highlight_pipe, uniforms, uniform_group, tex_layout, sampler, textures, batches, actors, highlight: None, target: None, versions }
     }
 
@@ -227,7 +227,12 @@ impl Renderer {
             self.actors = level.actors.iter().filter_map(|b| upload(device, b, white)).collect();
             changed = true;
         }
-        self.versions = (level.texture_version, level.actor_version);
+        if self.versions.2 != level.geometry_version {
+            let white = self.textures.len() - 1;
+            self.batches = level.geometry.iter().filter_map(|b| upload(device, b, white)).collect();
+            changed = true;
+        }
+        self.versions = (level.texture_version, level.actor_version, level.geometry_version);
         changed
     }
 

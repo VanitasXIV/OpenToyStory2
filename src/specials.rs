@@ -67,6 +67,19 @@ impl Specials {
         Specials { objects }
     }
 
+    /// Deviation (mod): makes `id` a copy of special `of`, standing at `pos` (level units), if
+    /// it isn't there yet.
+    pub fn add_copy(&mut self, id: u16, of: u16, pos: [i32; 3]) {
+        if self.objects.contains_key(&id) {
+            return;
+        }
+        if let Some(s) = self.objects.get(&of) {
+            let pos = pos.map(|v| v as f32);
+            let copy = Special { pos, own_pos: pos, hidden: false, ..s.clone() };
+            self.objects.insert(id, copy);
+        }
+    }
+
     pub fn get(&self, id: i32) -> Option<&Special> {
         u16::try_from(id).ok().and_then(|id| self.objects.get(&id))
     }

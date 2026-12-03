@@ -95,11 +95,22 @@ pub struct Pickup {
     pub visible: bool,
     /// A coin dropped by a beaten enemy, still falling: its speed (level units per tick).
     pub falling: Option<f32>,
+    /// Deviation (mod): a scene file's extra one of a special object's pickup, drawn as its own
+    /// copy of the model: the copy's special id (from [`COPIES`]).
+    pub copy: Option<u16>,
 }
+
+/// Special ids of the copies drawn for scene files' extra pickups (the levels' own are bytes).
+pub const COPIES: u16 = 0x1000;
 
 impl Pickup {
     pub fn is_sprite(&self) -> bool {
         self.id < 0x30
+    }
+
+    /// The special object that draws it (not for sprites).
+    pub fn special(&self) -> i32 {
+        self.copy.unwrap_or(self.id as u16) as i32
     }
 }
 
@@ -253,9 +264,14 @@ impl Pickups {
                 spin: [0; 3],
                 visible: false,
                 falling: None,
+                copy: None,
             }
         };
         let mut items: Vec<Pickup> = points.iter().map(|p| item(p.id, p.pos, 0x11)).collect();
+        // List 63 only has sprites; a special object here is a scene file's retyped coin.
+        for (k, p) in items.iter_mut().enumerate().filter(|(_, p)| !p.is_sprite()) {
+            p.copy = Some(COPIES + k as u16);
+        }
         let first = match level {
             4 | 10 | 11 | 14 => 0x60,
             5 => 0x50,
@@ -301,7 +317,34 @@ impl Pickups {
     }
 
     fn by_id(&mut self, id: u8) -> Option<&mut Pickup> {
-        self.items.iter_mut().find(|p| p.id == id)
+        self.items.iter_mut().find(|p| p.id == id && p.copy.is_none())
+    }
+
+    /// What picking up an item with this id does.
+    pub fn kind_of(&self, id: u8, objects: &[Option<Object>]) -> Kind {
+        if id < 0x30 { Kind::Coin } else { objects.get(id as usize).copied().flatten().map_or(Kind::Other, |o| Kind::from_polys(o.polys)) }
+    }
+
+    /// Deviation (mod): an extra pickup, at the end of the list. One of a kind that's locked
+    /// until Buzz has a move is locked with it.
+    pub fn add(&mut self, point: PickupPoint, objects: &[Option<Object>]) {
+        let PickupPoint { pos, id } = point;
+        let size = objects.get(id as usize).copied().flatten().map_or(0x11, |o| (o.size >> 3) as u8);
+        let locked = self.gates.iter().any(|g| g.2 == id);
+        let sprite = id < 0x30;
+        self.items.push(Pickup {
+            id,
+            kind: self.kind_of(id, objects),
+            pos,
+            radius: if sprite { 0x11 } else if locked { 0 } else { size },
+            floor: None,
+            removed: false,
+            scale: 1.0,
+            spin: [0; 3],
+            visible: false,
+            falling: None,
+            copy: (!sprite).then_some(COPIES + self.items.len() as u16),
+        });
     }
 
     fn level_setup(&mut self, level: usize, exe: &Exe) {
@@ -375,7 +418,7 @@ impl Pickups {
             if abilities & bit == 0 {
                 continue;
             }
-            if let Some(p) = self.by_id(id) {
+            for p in self.items.iter_mut().filter(|p| p.id == id) {
                 p.radius = 0x1F;
                 p.scale = scale;
             }
@@ -485,6 +528,7 @@ impl Pickups {
             spin: [0; 3],
             visible: false,
             falling: Some(-16.0),
+            copy: None,
         });
     }
 
@@ -591,7 +635,7 @@ impl Pickups {
             Kind::Shield => {
                 if let Some(prev) = self.shield_item.replace(i) {
                     let p = &mut self.items[prev];
-                    self.shield_back.set(Some(p.id as i32));
+                    self.shield_back.set(Some(p.special()));
                     p.removed = false;
                     p.scale = 2.0;
                 }
@@ -743,7 +787,10 @@ impl Pickups {
             specials.set_pos(id, h.map(|v| v >> 5));
         }
         for p in self.items.iter().filter(|p| !p.is_sprite()) {
-            let id = p.id as i32;
+            let id = p.special();
+            if let Some(copy) = p.copy {
+                specials.add_copy(copy, p.id as u16, p.pos);
+            }
             if self.shield_item.is_some_and(|k| std::ptr::eq(&self.items[k], p))
                 && let Some(at) = self.shield_at
             {
