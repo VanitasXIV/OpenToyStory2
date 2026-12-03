@@ -15,6 +15,8 @@ OpenToyStory2 is a free, fan-made remake of the engine behind the 1999 PC game *
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20installer-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/opents2-project/OpenToyStory2/releases/download/v0.1.0/OpenToyStory2-0.1.0-setup.exe)
 [![Latest release](https://img.shields.io/github/v/release/opents2-project/OpenToyStory2?style=for-the-badge)](https://github.com/opents2-project/OpenToyStory2/releases/latest)
 
+**Antivirus warnings:** the installer isn't code-signed yet, so Windows SmartScreen may say it's from an unknown publisher, and a few antivirus scanners (for example on VirusTotal) may flag it. That's common for new, unsigned programs. The source code is all here, and you can check that your download is the file published here: in PowerShell, run `Get-FileHash .\OpenToyStory2-0.1.0-setup.exe`. For v0.1.0 the SHA-256 should be `32a8c9005e187ba7faf7be34def8324700d70da747e90ce41c46d908bb3383be`.
+
 ## Trailer:
 
 [![OpenToyStory2 launch trailer](https://img.youtube.com/vi/KOCBkjdf0J0/maxresdefault.jpg)](https://www.youtube.com/watch?v=KOCBkjdf0J0)
