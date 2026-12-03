@@ -165,13 +165,19 @@ remove = true                   # becomes an empty slot; indices never shift
 index = 42
 id = 49                         # its type
 remove = true
-[[creature]]                    # an added creature (milestone 3)
+[[creature]]                    # an added creature
 type = "REX"
 pos = [12852, 0, 959]
 facing = 277.0
+like = 17                       # optional: copy this original spawn's behaviour, health, zone…
+                                # (else the first ordinary one of its type)
+from = 4                        # optional: the level it comes from, if not this one (then `like` is a spawn there)
+[[new_pickup]]                  # an added pickup
+id = 16
+pos = [12852, 0, 959]
 ```
 
-Implemented in `src/scenefile.rs` (Dec 2026, milestone 2). This replaced the first sketch's
+Implemented in `src/scenefile.rs` (Dec 2026, milestones 2 and 3). This replaced the first sketch's
 separate `[[move]]` / `[[remove]]` tables with one entry per object. Paths (`level.dat` lists)
 aren't editable yet. The engine applies these after loading the level's original lists, so they
 survive game updates and combine with other mods in load order.

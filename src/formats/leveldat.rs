@@ -83,7 +83,7 @@ fn walk_lists(b: &[u8]) -> Result<(Vec<PointList>, usize), Error> {
 }
 
 /// One entry of list 63, the pickups as 0x447DB0 copies them for 0x4A0F80. Level units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PickupPoint {
     pub pos: [i32; 3],
     /// Below 0x30: a sprite (index into the sprite table at 0x4EC0A4; 16 is the coin).

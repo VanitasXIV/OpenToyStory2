@@ -266,6 +266,9 @@ pub struct Creatures {
     /// +0x84 ellipsoid table, set by 0x43B0C0); `default_shape` for the rest.
     pub shapes: std::collections::HashMap<u8, HitShapes>,
     default_shape: HitShapes,
+    /// Deviation (mod): types lent by other levels (`guests`), with the internal id of the level
+    /// whose sounds they make (the high byte of a sound id, `audio`).
+    pub homes: std::collections::HashMap<u8, u8>,
     /// Hit kinds (0x4E066C): (type, knock-back ticks, damage).
     hits: Vec<[i16; 3]>,
     /// 0x4E05EE: each creature type's shadow half size (0: none).
@@ -397,6 +400,7 @@ impl Creatures {
             hurts: Vec::new(),
             ribbons: Vec::new(),
             shapes: Default::default(),
+            homes: Default::default(),
             default_shape: HitShapes {
                 sphere: [0, 500, 0, 500],
                 ellipsoids: vec![
@@ -409,7 +413,8 @@ impl Creatures {
             shadow_sizes,
             death_script,
         };
-        for s in spawns.iter().take(64) {
+        // Deviation (mod): the original has 64 slots; scene files can fill more.
+        for s in spawns {
             let rec = Record::from_params(&s.params);
             let mut cr = Creature {
                 id: s.creature,
@@ -784,6 +789,11 @@ impl Creatures {
             if !c.in_reach {
                 self.sounds.truncate(heard.0);
                 self.owned_sounds.truncate(heard.1);
+            }
+            if let Some(&home) = self.homes.get(&c.id) {
+                let home = (home as u16) << 8;
+                self.sounds[heard.0..].iter_mut().filter(|s| s.0 < 0x100).for_each(|s| s.0 |= home);
+                self.owned_sounds[heard.1..].iter_mut().filter(|s| s.0 < 0x100).for_each(|s| s.0 |= home);
             }
             // 0x4086F0: > 0 a delayed death, < 0 dying (then removed).
             if c.hurt > 0 {

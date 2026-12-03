@@ -2,7 +2,8 @@
 //!
 //! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a
 //! left click selects what is under the cursor and Escape clears the selection. Delete removes
-//! the selected creature or pickup; Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves.
+//! the selected creature or pickup and Ctrl+D duplicates it; Ctrl+Z / Ctrl+Y undo and redo;
+//! Ctrl+S saves. The palette adds creatures and pickups: pick one, then click the floor.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use eframe::egui;
 use glam::{Vec2, Vec3};
 
 use crate::camera::Camera;
-use crate::level::{self, EditorLevel};
+use crate::level::{self, EditorLevel, New};
 use crate::pick::{Hit, Target};
 use crate::render::Renderer;
 
@@ -27,6 +28,45 @@ struct Open {
     selected: Option<Hit>,
     /// The next left click in the view places the selection there.
     placing: bool,
+    /// The next left click in the view adds this.
+    adding: Option<New>,
+}
+
+impl Open {
+    fn select(&mut self, target: Target) {
+        self.selected = Some(Hit { target, t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+    }
+
+    fn duplicate(&mut self) {
+        if let Some(t) = self.selected.and_then(|h| self.level.duplicate(h.target)) {
+            self.select(t);
+        }
+    }
+
+    /// Deletes the selection, if it's a creature or pickup that can be.
+    fn delete(&mut self) {
+        match self.selected.map(|h| h.target) {
+            Some(Target::Spawn(i)) => self.level.remove_spawn(i),
+            Some(Target::Pickup(i)) if self.level.pickups.get(i).is_some_and(|p| p.editable()) => self.level.remove_pickup(i),
+            _ => return,
+        }
+        // The next added one takes its index: don't select that.
+        self.selected = None;
+    }
+
+    /// Undoes or redoes. The selection is dropped if an added thing came or went, as the others
+    /// may have changed index.
+    fn step(&mut self, back: bool) {
+        let before = self.level.added();
+        if back {
+            self.level.undo();
+        } else {
+            self.level.redo();
+        }
+        if before != self.level.added() {
+            self.selected = None;
+        }
+    }
 }
 
 /// What the launcher should do after the tab drew.
@@ -147,10 +187,10 @@ impl EditorTab {
             }
             if let Some(o) = self.open.as_mut() {
                 if ui.add_enabled(o.level.can_undo(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
-                    o.level.undo();
+                    o.step(true);
                 }
                 if ui.add_enabled(o.level.can_redo(), egui::Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
-                    o.level.redo();
+                    o.step(false);
                 }
             }
         });
@@ -169,7 +209,10 @@ impl EditorTab {
         }
 
         egui::SidePanel::right("editor inspector").resizable(true).default_width(320.0).show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| inspector(ui, open));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                palette(ui, open);
+                inspector(ui, open);
+            });
         });
         egui::CentralPanel::default().show_inside(ui, |ui| viewport(ui, frame, open));
         resp
@@ -179,21 +222,24 @@ impl EditorTab {
         if ui.ctx().wants_keyboard_input() {
             return;
         }
-        let (save, undo, redo) = ui.input_mut(|i| {
+        let (save, undo, redo, duplicate) = ui.input_mut(|i| {
             let save = i.consume_key(egui::Modifiers::COMMAND, egui::Key::S);
             let redo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
             let undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
-            (save, undo, redo)
+            (save, undo, redo, i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
         });
         if save && self.mod_dir.is_some() && self.open.as_ref().is_some_and(|o| o.level.dirty()) {
             self.save();
         }
         if let Some(o) = self.open.as_mut() {
             if undo {
-                o.level.undo();
+                o.step(true);
             }
             if redo {
-                o.level.redo();
+                o.step(false);
+            }
+            if duplicate {
+                o.duplicate();
             }
         }
     }
@@ -225,7 +271,7 @@ impl EditorTab {
                     Some(o) if same => o.cam,
                     _ => start_camera(&level),
                 };
-                self.open = Some(Open { level, renderer: None, texture: None, cam, selected: None, placing: false });
+                self.open = Some(Open { level, renderer: None, texture: None, cam, selected: None, placing: false, adding: None });
                 self.message = None;
             }
             Err(e) => self.message = Some((false, e)),
@@ -243,6 +289,55 @@ fn xyz_editor(ui: &mut egui::Ui, v: &mut [i32; 3]) -> (bool, bool) {
         }
     });
     (changed, done)
+}
+
+fn level_name(number: usize) -> &'static str {
+    ts2::campaign::level(number).map_or("", |l| l.name)
+}
+
+/// What can be added to this level. Clicking one arms it; the next click in the view places it.
+fn palette(ui: &mut egui::Ui, open: &mut Open) {
+    let lvl = &open.level;
+    egui::CollapsingHeader::new("Add").default_open(true).show(ui, |ui| {
+        ui.label("Creatures");
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in &lvl.creature_types {
+                if ui.selectable_label(open.adding == Some(New::Creature(*id)), name).clicked() {
+                    open.adding = (open.adding != Some(New::Creature(*id))).then_some(New::Creature(*id));
+                    open.placing = false;
+                }
+            }
+            if lvl.creature_types.is_empty() {
+                ui.weak("None in this level.");
+            }
+        });
+        if !lvl.offers.is_empty() {
+            ui.collapsing("Creatures from other levels", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for o in &lvl.offers {
+                        let r = ui.selectable_label(open.adding == Some(New::Creature(o.id)), &o.name);
+                        if r.on_hover_text(level_name(o.from)).clicked() {
+                            open.adding = (open.adding != Some(New::Creature(o.id))).then_some(New::Creature(o.id));
+                            open.placing = false;
+                        }
+                    }
+                });
+            });
+        }
+        ui.label("Pickups");
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in &lvl.pickup_types {
+                if ui.selectable_label(open.adding == Some(New::Pickup(*id)), name).clicked() {
+                    open.adding = (open.adding != Some(New::Pickup(*id))).then_some(New::Pickup(*id));
+                    open.placing = false;
+                }
+            }
+            if lvl.pickup_types.is_empty() {
+                ui.weak("None in this level.");
+            }
+        });
+    });
+    ui.add_space(6.0);
 }
 
 fn inspector(ui: &mut egui::Ui, open: &mut Open) {
@@ -287,6 +382,11 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
                     for (cid, name) in &lvl.creature_types {
                         ui.selectable_value(&mut id, *cid, name);
                     }
+                    if i >= lvl.original_spawns() {
+                        for o in &lvl.offers {
+                            ui.selectable_value(&mut id, o.id, &o.name).on_hover_text(level_name(o.from));
+                        }
+                    }
                 });
                 if id != s.creature {
                     let name = lvl.creature_name(id);
@@ -317,9 +417,7 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
             });
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
-                if ui.button("Delete").on_hover_text("Delete key").clicked() {
-                    open.level.remove_spawn(i);
-                }
+                duplicate_and_delete(ui, open, hit.target);
                 if i < open.level.original_spawns() && open.level.spawn_edited(i) && ui.button("Reset").on_hover_text("Undo every change to this spawn").clicked() {
                     open.level.reset_spawn(i);
                 }
@@ -327,8 +425,11 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
         }
         Target::Pickup(i) => {
             let Some(p) = lvl.pickups.get(i).cloned() else { return };
-            if !p.from_list {
+            if !p.editable() {
                 ui.weak("The engine adds this pickup itself; it can't be edited.");
+                if lvl.can_duplicate(hit.target) && ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+                    open.duplicate();
+                }
                 return;
             }
             ui.label(egui::RichText::new("Edit").strong());
@@ -358,10 +459,8 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
             });
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
-                if ui.button("Delete").on_hover_text("Delete key").clicked() {
-                    open.level.remove_pickup(i);
-                }
-                if open.level.pickup_edited(i) && ui.button("Reset").clicked() {
+                duplicate_and_delete(ui, open, hit.target);
+                if p.from_list && open.level.pickup_edited(i) && ui.button("Reset").clicked() {
                     open.level.reset_pickup(i);
                 }
             });
@@ -391,12 +490,21 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
     }
 }
 
+fn duplicate_and_delete(ui: &mut egui::Ui, open: &mut Open, target: Target) {
+    let can = open.level.can_duplicate(target);
+    if ui.add_enabled(can, egui::Button::new("Duplicate")).on_hover_text("Ctrl+D").on_disabled_hover_text("The level's scripts depend on this one").clicked() {
+        open.duplicate();
+    }
+    if ui.button("Delete").on_hover_text("Delete key").clicked() {
+        open.delete();
+    }
+}
+
 /// Every edit, each with a way back: the only way to get a deleted object back besides undo.
 fn changes(ui: &mut egui::Ui, open: &mut Open) {
-    let lvl = &mut open.level;
-    let scene = lvl.doc.scene.clone();
-    let textures: Vec<String> = lvl.doc.textures.keys().cloned().collect();
-    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + textures.len();
+    let scene = open.level.doc.scene.clone();
+    let textures: Vec<String> = open.level.doc.textures.keys().cloned().collect();
+    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + scene.new_pickups.len() + textures.len();
     egui::CollapsingHeader::new(format!("Changes ({n})")).default_open(true).show(ui, |ui| {
         if n == 0 {
             ui.weak("None yet.");
@@ -417,11 +525,11 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Revert").clicked() {
-                    lvl.reset_spawn(s.index);
+                    open.level.reset_spawn(s.index);
                 }
                 let r = ui.link(format!("Spawn {}: {}", s.index, what.join(", ")));
                 if r.clicked() && !s.remove {
-                    open.selected = Some(Hit { target: Target::Spawn(s.index), t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+                    open.select(Target::Spawn(s.index));
                 }
             });
         }
@@ -438,18 +546,34 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Revert").clicked() {
-                    lvl.reset_pickup(p.index);
+                    open.level.reset_pickup(p.index);
                 }
                 let r = ui.link(format!("Pickup {}: {}", p.index, what.join(", ")));
                 if r.clicked() && !p.remove {
-                    open.selected = Some(Hit { target: Target::Pickup(p.index), t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+                    open.select(Target::Pickup(p.index));
+                }
+            });
+        }
+        // Added things: Delete takes them away again.
+        let first = open.level.original_spawns();
+        let mut added: Vec<Target> = (first..open.level.spawns.len()).map(Target::Spawn).collect();
+        added.extend(open.level.pickups.iter().filter(|p| p.added.is_some()).map(|p| Target::Pickup(p.index)));
+        for t in added {
+            ui.horizontal(|ui| {
+                let delete = ui.small_button("Delete").clicked();
+                let link = ui.link(format!("{} (added)", open.level.name(t))).clicked();
+                if delete || link {
+                    open.select(t);
+                }
+                if delete {
+                    open.delete();
                 }
             });
         }
         for name in &textures {
             ui.horizontal(|ui| {
                 if ui.small_button("Revert").clicked() {
-                    lvl.revert_texture(name);
+                    open.level.revert_texture(name);
                 }
                 ui.label(format!("Texture {name}: replaced"));
             });
@@ -486,23 +610,30 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
         if escape {
             open.selected = None;
             open.placing = false;
+            open.adding = None;
         }
         if delete {
-            match open.selected.map(|h| h.target) {
-                Some(Target::Spawn(i)) => open.level.remove_spawn(i),
-                Some(Target::Pickup(i)) if open.level.pickups.get(i).is_some_and(|p| p.from_list) => open.level.remove_pickup(i),
-                _ => {}
-            }
+            open.delete();
         }
     }
 
-    // Selecting, or placing the selection.
+    // Selecting, or placing the selection or a new thing (whichever was chosen last).
+    if open.placing {
+        open.adding = None;
+    }
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
         let at = Vec2::new((pos.x - rect.min.x) * ppp, (pos.y - rect.min.y) * ppp);
         let ray = open.cam.ray(at, Vec2::new(px[0] as f32, px[1] as f32));
         match (open.placing, open.selected.map(|h| h.target)) {
+            _ if open.adding.is_some() => {
+                // A click on the sky adds nothing and leaves it armed.
+                if let Some(t) = open.adding.and_then(|new| open.level.add(new, &ray)) {
+                    open.select(t);
+                    open.adding = None;
+                }
+            }
             (true, Some(target)) => {
                 if let Some(p) = open.level.drop_point(target, &ray) {
                     match target {
@@ -538,10 +669,12 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     if let Some(id) = open.texture {
         ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
     }
-    let hint = if open.placing { "Click the floor to place the selection (Escape cancels)" } else { "" };
+    let hint = if open.adding.is_some() {
+        "Click the floor to add it there (Escape cancels)"
+    } else if open.placing { "Click the floor to place the selection (Escape cancels)" } else { "" };
     ui.painter().text(rect.left_top() + egui::vec2(6.0, 6.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(14.0), egui::Color32::from_rgb(255, 220, 120));
     ui.painter().text(rect.left_bottom() + egui::vec2(6.0, -6.0), egui::Align2::LEFT_BOTTOM, open.cam.to_fix(), egui::FontId::monospace(11.0), egui::Color32::from_gray(200));
-    if open.placing {
+    if open.placing || open.adding.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     if moving || response.dragged() {

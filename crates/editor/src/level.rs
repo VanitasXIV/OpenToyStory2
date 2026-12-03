@@ -14,8 +14,10 @@ use glam::Vec3;
 use ts2::bmp::Image;
 use ts2::formats::leveldat::{Object, PickupPoint};
 use ts2::formats::{exe, ngn, packets};
+use ts2::pickups::Kind;
 use ts2::scene::{self, Batch, Blend, GpuVertex};
-use ts2::scenefile::{self, Scene};
+use ts2::guests::{Guests, Offer};
+use ts2::scenefile::{self, NewCreature, Scene};
 
 use crate::pick::{Hit, PickSet, Pickable, Ray, Shape, Target};
 
@@ -54,7 +56,37 @@ pub struct PickupInfo {
     /// True for the `.dat` list 63 entries (which come first, in file order); false for those
     /// the engine adds itself, which can't be edited.
     pub from_list: bool,
+    /// Index among the scene file's added pickups, which come last.
+    pub added: Option<usize>,
     pub removed: bool,
+}
+
+impl PickupInfo {
+    /// Can the editor change it?
+    pub fn editable(&self) -> bool {
+        self.from_list || self.added.is_some()
+    }
+}
+
+/// What the palette adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum New {
+    /// A `creatures.cfg` id.
+    Creature(u8),
+    /// A pickup id.
+    Pickup(u8),
+}
+
+fn kind_name(kind: Kind) -> String {
+    match kind {
+        Kind::Life => "Extra life".into(),
+        Kind::Timer => "Laser power-up".into(),
+        Kind::AmmoA => "Grappling hook".into(),
+        Kind::AmmoB => "Discs".into(),
+        Kind::HoverBoots => "Hover boots".into(),
+        Kind::Launch => "Rocket boots".into(),
+        k => format!("{k:?}"),
+    }
 }
 
 /// What the editor saves: the scene file and the replaced textures (by `.ngn` texture name).
@@ -90,6 +122,9 @@ struct Source {
     has_pickups: bool,
     /// The `.ngn`'s own texture bytes, to put back when a replacement is undone.
     textures: Vec<Vec<u8>>,
+    /// The game folder, for creatures from other levels, and what they have brought so far.
+    game: Option<PathBuf>,
+    guests: Guests,
 }
 
 pub struct EditorLevel {
@@ -110,9 +145,12 @@ pub struct EditorLevel {
     pub geometry: Vec<Batch>,
     /// Creatures and pickup markers (rebuilt after each edit).
     pub actors: Vec<Batch>,
-    /// Creature types that can be chosen: those with a model in this level (id, name).
+    /// Creature types that can be added or chosen: those with a model in this level that behave
+    /// by themselves, so not bosses or characters the level's scripts need (id, name).
     pub creature_types: Vec<(u8, String)>,
-    /// Pickup types that can be chosen: those already in this level's list (id, kind).
+    /// Creature types other levels can lend this one, which has no model of them.
+    pub offers: Vec<Offer>,
+    /// Pickup types that can be added or chosen: one of each kind in this level (id, kind).
     pub pickup_types: Vec<(u8, String)>,
     /// The current edits.
     pub doc: Doc,
@@ -133,6 +171,8 @@ pub struct EditorLevel {
 
 /// Half-size of the marker drawn for a pickup and a creature without a model (level units).
 const MARKER: f32 = 48.0;
+/// How far along x a duplicate stands from its original (level units).
+const BESIDE: i32 = 350;
 
 impl EditorLevel {
     /// Loads campaign level `number` from the game folder, with the edits saved in `mod_dir`
@@ -156,7 +196,7 @@ impl EditorLevel {
             _ => (Vec::new(), Vec::new()),
         };
         let start = game_exe.as_ref().and_then(|e| e.player_start(internal).ok()).map(|s| (Vec3::from(s.pos), s.yaw_radians()));
-        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new() };
+        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new(), game: Some(game.to_owned()), guests: Guests::default() };
         let doc = match mod_dir {
             Some(d) => load_doc(d, number, &ngn)?,
             None => Doc::default(),
@@ -169,7 +209,7 @@ impl EditorLevel {
     /// Builds the level from data already loaded (the tests' way in): `points` are the list 63
     /// pickups, `objects` the level's special objects.
     pub fn from_lists(number: usize, ngn: ngn::Ngn, spawns: Vec<packets::Spawn>, points: Vec<PickupPoint>, objects: Vec<Option<Object>>, doc: Doc) -> EditorLevel {
-        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new() };
+        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new(), game: None, guests: Guests::default() };
         EditorLevel::from_parts(number, ngn, source, None, doc)
     }
 
@@ -192,15 +232,32 @@ impl EditorLevel {
                 outlines.push(tris);
             }
         }
-        let creature_types = ngn.creatures.iter().filter(|c| c.id != 0).filter_map(|c| Some((u8::try_from(c.id).ok()?, c.name.clone()))).collect();
+        let creature_types = ngn
+            .creatures
+            .iter()
+            .filter_map(|c| Some((u8::try_from(c.id).ok()?, c.name.clone())))
+            .filter(|(id, _)| scenefile::template(&source.spawns, *id).is_some_and(|t| scenefile::stands_alone(&source.spawns[t])))
+            .collect();
+        let offers = source.game.as_deref().map(offers).unwrap_or_default().into_iter().filter(|o| ngn.creatures.iter().all(|c| c.id != o.id as usize)).collect();
         let (base, _) = scenefile::pickups_from(source.internal, source.points.clone(), &source.objects, source.exe.as_ref(), &[]);
         let mut pickup_types: Vec<(u8, String)> = Vec::new();
         for p in base.items.iter().take(source.points.len()) {
             if !pickup_types.iter().any(|(id, _)| *id == p.id) {
-                pickup_types.push((p.id, format!("{:?}", p.kind)));
+                pickup_types.push((p.id, kind_name(p.kind)));
             }
         }
         pickup_types.sort();
+        // The others are special objects: the first of each kind (not one locked behind a move,
+        // radius 0, if there's a choice) stands for it.
+        let models = ts2::specials::Specials::new(&ngn);
+        let mut others: Vec<_> = base.items.iter().skip(source.points.len()).filter(|p| scenefile::can_add(p.kind) && models.get(p.id as i32).is_some()).collect();
+        others.sort_by_key(|p| p.radius == 0);
+        for p in others {
+            let name = kind_name(p.kind);
+            if !pickup_types.iter().any(|(_, n)| *n == name) {
+                pickup_types.push((p.id, name));
+            }
+        }
         let instance_count = picks.items.len();
         let mut lvl = EditorLevel {
             number,
@@ -215,6 +272,7 @@ impl EditorLevel {
             geometry,
             actors: Vec::new(),
             creature_types,
+            offers,
             pickup_types,
             saved: doc.clone(),
             doc,
@@ -234,15 +292,31 @@ impl EditorLevel {
     /// Re-applies the edits to the original lists and rebuilds the creatures and pickups.
     fn rebuild(&mut self) {
         let scenes = [self.doc.scene.clone()];
+        let mut actors = Vec::new();
         let mut spawns = self.source.spawns.clone();
-        scenefile::apply_all_spawns(&scenes, &mut spawns, &self.ngn);
+        if let Some(game) = &self.source.game {
+            let before = self.ngn.textures.len();
+            self.source.guests.gather(&mut self.ngn, game, &scenes);
+            if self.ngn.textures.len() > before {
+                self.source.textures.extend(self.ngn.textures[before..].iter().map(|t| t.bmp.clone()));
+                self.texture_version += 1;
+            }
+        }
+        scenefile::apply_all_spawns(&scenes, &mut spawns, &self.ngn, &self.source.guests);
         self.spawns = spawns.iter().enumerate().map(|(index, s)| SpawnInfo { index, creature: s.creature, pos: s.pos, params: s.params }).collect();
         self.pickups = if self.source.has_pickups {
             let (p, listed) = scenefile::pickups_from(self.source.internal, self.source.points.clone(), &self.source.objects, self.source.exe.as_ref(), &scenes);
+            // Extra batteries and the like are copies of the level's models.
+            let mut models = ts2::specials::Specials::new(&self.ngn);
+            p.apply(&mut models);
+            for s in p.items.iter().filter(|p| p.copy.is_some() && !p.removed).filter_map(|p| models.get(p.special())) {
+                scene::merge(&mut actors, scene::special_batches(&self.ngn, s, &mut Vec::new()));
+            }
+            let first_added = p.items.len() - self.doc.scene.new_pickups.len();
             p.items
                 .iter()
                 .enumerate()
-                .map(|(index, p)| PickupInfo { index, id: p.id, kind: format!("{:?}", p.kind), pos: p.pos, from_list: index < listed, removed: p.removed })
+                .map(|(index, p)| PickupInfo { index, id: p.id, kind: kind_name(p.kind), pos: p.pos, from_list: index < listed, added: index.checked_sub(first_added), removed: p.removed })
                 .collect()
         } else {
             Vec::new()
@@ -250,10 +324,10 @@ impl EditorLevel {
 
         self.picks.items.truncate(self.instance_count);
         self.outlines.truncate(self.instance_count);
-        let mut actors = Vec::new();
         for s in self.spawns.iter().filter(|s| !s.removed()) {
             let origin = s.pos.map(|v| v as f32);
-            let yaw = s.params[2] as f32 / 256.0 * std::f32::consts::TAU;
+            // Models face −z; facing 0 looks along +z.
+            let yaw = s.params[2] as f32 / 256.0 * std::f32::consts::TAU + std::f32::consts::PI;
             let model = self.ngn.creatures.iter().find(|c| c.id == s.creature as usize);
             let batches = model.map(|c| scene::creature_batches_turned(&self.ngn, c, origin, [0.0, yaw, 0.0], None)).unwrap_or_default();
             let (shape, tris) = match scene::bounds(&batches) {
@@ -384,13 +458,17 @@ impl EditorLevel {
         });
     }
 
+    /// Only an added creature can become one from another level.
     pub fn set_spawn_type(&mut self, i: usize, name: &str) {
         let n = self.original_spawns();
+        let from = self.offers.iter().find(|o| o.name == name).map(|o| o.from);
         self.edit(None, |d| match i.checked_sub(n) {
             None => d.scene.spawn_mut(i).creature = Some(name.to_owned()),
             Some(k) => {
                 if let Some(c) = d.scene.creatures.get_mut(k) {
                     c.creature = name.to_owned();
+                    c.like = None;
+                    c.from = from;
                 }
             }
         });
@@ -413,16 +491,125 @@ impl EditorLevel {
         self.edit(None, |d| d.scene.spawns.retain(|s| s.index != i));
     }
 
+    fn added_pickup(&self, i: usize) -> Option<usize> {
+        self.pickups.get(i).and_then(|p| p.added)
+    }
+
     pub fn set_pickup_pos(&mut self, i: usize, pos: [i32; 3], key: Option<String>) {
-        self.edit(key, |d| d.scene.pickup_mut(i).pos = Some(pos));
+        let added = self.added_pickup(i);
+        self.edit(key, |d| match added {
+            None => d.scene.pickup_mut(i).pos = Some(pos),
+            Some(k) => d.scene.new_pickups[k].pos = pos,
+        });
     }
 
     pub fn set_pickup_id(&mut self, i: usize, id: u8) {
-        self.edit(None, |d| d.scene.pickup_mut(i).id = Some(id));
+        let added = self.added_pickup(i);
+        self.edit(None, |d| match added {
+            None => d.scene.pickup_mut(i).id = Some(id),
+            Some(k) => d.scene.new_pickups[k].id = id,
+        });
     }
 
     pub fn remove_pickup(&mut self, i: usize) {
-        self.edit(None, |d| d.scene.pickup_mut(i).remove = true);
+        let added = self.added_pickup(i);
+        self.edit(None, |d| match added {
+            None => d.scene.pickup_mut(i).remove = true,
+            Some(k) => {
+                d.scene.new_pickups.remove(k);
+            }
+        });
+    }
+
+    // ---- Adding ----
+
+    /// (creatures, pickups) added so far. When undo changes it, indices of added things shift.
+    pub fn added(&self) -> (usize, usize) {
+        (self.doc.scene.creatures.len(), self.doc.scene.new_pickups.len())
+    }
+
+    fn add_creature(&mut self, c: NewCreature) -> Option<Target> {
+        self.edit(None, |d| d.scene.creatures.push(c));
+        Some(Target::Spawn(self.spawns.len() - 1))
+    }
+
+    fn add_pickup(&mut self, p: PickupPoint) -> Option<Target> {
+        self.edit(None, |d| d.scene.new_pickups.push(p));
+        Some(Target::Pickup(self.pickups.len() - 1))
+    }
+
+    /// Adds `new` where `ray` meets the level, as high above it as the level's own ones are.
+    /// None if it meets nothing.
+    pub fn add(&mut self, new: New, ray: &Ray) -> Option<Target> {
+        let floor = self.picks.pick_where(ray, |t| matches!(t, Target::Instance { .. }))?.point;
+        // One from another level stands as it does there.
+        let offer = match new {
+            New::Creature(id) => self.offers.iter().find(|o| o.id == id),
+            New::Pickup(_) => None,
+        };
+        let from = offer.map(|o| o.from);
+        let lender = from.zip(self.source.game.as_deref()).and_then(|(n, game)| EditorLevel::load(game, n, None).ok());
+        let home = lender.as_ref().unwrap_or(self);
+        let like: Vec<[i32; 3]> = match new {
+            New::Creature(id) => home.source.spawns.iter().filter(|s| s.creature == id).map(|s| s.pos).collect(),
+            New::Pickup(id) => self.pickups.iter().filter(|p| p.id == id && !p.removed && p.added.is_none()).map(|p| p.pos).collect(),
+        };
+        // The middle one: some hang over a drop, or have no floor drawn under them.
+        let mut gaps: Vec<f32> = like.iter().filter_map(|p| home.floor_gap(Vec3::from(p.map(|v| v as f32)))).collect();
+        gaps.sort_by(f32::total_cmp);
+        let gap = gaps.get(gaps.len() / 2).copied();
+        let gap = match new {
+            New::Creature(_) => gap.filter(|g| *g < 1000.0).unwrap_or(0.0),
+            // Clear of the floor, and where Buzz reaches it.
+            New::Pickup(_) => gap.unwrap_or(120.0).clamp(80.0, 250.0),
+        };
+        let pos = [floor.x, floor.y - gap, floor.z].map(|v| v.round() as i32);
+        match new {
+            New::Creature(id) => {
+                // Bystanders look at the camera. Fighters keep 0, free to turn: any other facing
+                // is one they go back to.
+                let fights = scenefile::template(&home.source.spawns, id).is_some_and(|t| ts2::creatures::Record::from_params(&home.source.spawns[t].params).flags & 0x100 != 0);
+                let to = ray.origin - floor;
+                let facing = if fights { 0.0 } else { to.x.atan2(to.z).to_degrees().rem_euclid(360.0).round() };
+                self.add_creature(NewCreature { creature: self.creature_name(id), pos, facing, like: None, from })
+            }
+            New::Pickup(id) => self.add_pickup(PickupPoint { pos, id }),
+        }
+    }
+
+    /// Can `target` be duplicated? The same things the palette offers.
+    pub fn can_duplicate(&self, target: Target) -> bool {
+        match target {
+            Target::Spawn(i) => self.spawns.get(i).is_some_and(|s| self.creature_types.iter().any(|(id, _)| *id == s.creature) || self.offers.iter().any(|o| o.id == s.creature)),
+            Target::Pickup(i) => self.pickups.get(i).is_some_and(|p| self.pickup_types.iter().any(|(_, kind)| *kind == p.kind)),
+            Target::Instance { .. } => false,
+        }
+    }
+
+    /// A copy of `target` beside it.
+    pub fn duplicate(&mut self, target: Target) -> Option<Target> {
+        if !self.can_duplicate(target) {
+            return None;
+        }
+        let beside = |p: [i32; 3]| [p[0] + BESIDE, p[1], p[2]];
+        match target {
+            Target::Spawn(i) => {
+                let s = self.spawns[i].clone();
+                let added = i.checked_sub(self.original_spawns()).map(|k| &self.doc.scene.creatures[k]);
+                let from = added.and_then(|c| c.from);
+                let like = match added {
+                    Some(c) => c.like,
+                    // Its own settings, unless it's another type now or one scripts look for.
+                    None => Some(i).filter(|&i| self.source.spawns[i].creature == s.creature && scenefile::stands_alone(&self.source.spawns[i])),
+                };
+                self.add_creature(NewCreature { creature: self.creature_name(s.creature), pos: beside(s.pos), facing: s.facing_degrees(), like, from })
+            }
+            Target::Pickup(i) => {
+                let p = &self.pickups[i];
+                self.add_pickup(PickupPoint { pos: beside(p.pos), id: p.id })
+            }
+            Target::Instance { .. } => None,
+        }
     }
 
     pub fn reset_pickup(&mut self, i: usize) {
@@ -449,7 +636,7 @@ impl EditorLevel {
     }
 
     pub fn pickup_edited(&self, i: usize) -> bool {
-        self.doc.scene.pickups.iter().any(|p| p.index == i)
+        self.added_pickup(i).is_some() || self.doc.scene.pickups.iter().any(|p| p.index == i)
     }
 
     /// Where a click puts the object `target`: on the level surface under `ray`, keeping the
@@ -521,7 +708,8 @@ impl EditorLevel {
     }
 
     pub fn creature_name(&self, id: u8) -> String {
-        self.ngn.creatures.iter().find(|c| c.id == id as usize).map_or_else(|| format!("creature {id}"), |c| c.name.clone())
+        let offered = || self.offers.iter().find(|o| o.id == id).map(|o| o.name.clone());
+        self.ngn.creatures.iter().find(|c| c.id == id as usize).map(|c| c.name.clone()).or_else(offered).unwrap_or_else(|| format!("creature {id}"))
     }
 
     /// The inspector's rows for `target`: (label, value). `texture` is the texture under the
@@ -562,7 +750,9 @@ impl EditorLevel {
                 if i < self.original_spawns() {
                     row("Source", format!("{stem}.raw: spawn {i}"));
                 } else {
-                    row("Source", format!("added (creature {})", i - self.original_spawns()));
+                    let k = i - self.original_spawns();
+                    let home = self.doc.scene.creatures.get(k).and_then(|c| ts2::campaign::level(c.from?)).map_or(String::new(), |l| format!(", from {}", l.name));
+                    row("Source", format!("added (creature {k}{home})"));
                 }
                 let name = self.ngn.creatures.iter().find(|c| c.id == s.creature as usize).map(|c| c.name.clone());
                 row("Creature", match name {
@@ -576,7 +766,11 @@ impl EditorLevel {
             Target::Pickup(i) => {
                 let Some(p) = self.pickups.get(i) else { return rows };
                 row("Kind", format!("Pickup: {}", p.kind));
-                row("Source", if p.from_list { format!("{stem}.dat: list 63, entry {i}") } else { format!("added by the engine (pickup {i})") });
+                row("Source", match p.added {
+                    Some(k) => format!("added (pickup {k})"),
+                    None if p.from_list => format!("{stem}.dat: list 63, entry {i}"),
+                    None => format!("added by the engine (pickup {i})"),
+                });
                 row("Id", format!("0x{:02X}", p.id));
                 row("Position", xyz(p.pos));
             }
@@ -632,6 +826,20 @@ pub fn create_editor_mod(mods_dir: &Path, name: &str) -> Result<PathBuf, String>
     );
     std::fs::write(dir.join("mod.toml"), manifest).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+/// What every level of `game` offers (`guests::offers`), read once.
+fn offers(game: &Path) -> Vec<Offer> {
+    static READ: std::sync::Mutex<Option<(PathBuf, Vec<Offer>)>> = std::sync::Mutex::new(None);
+    let Ok(mut read) = READ.lock() else { return Vec::new() };
+    match &*read {
+        Some((g, o)) if g == game => o.clone(),
+        _ => {
+            let o = ts2::guests::offers(game);
+            *read = Some((game.to_owned(), o.clone()));
+            o
+        }
+    }
 }
 
 /// The edits saved in `mod_dir` for level `number`.
@@ -755,6 +963,65 @@ mod tests {
         assert!(lvl.pickup_edited(1) && !lvl.pickup_edited(0));
     }
 
+    /// A level with a floor at y 0 (a big triangle) and one ordinary enemy, RED (type 9).
+    fn floored() -> EditorLevel {
+        let mut lvl = level();
+        lvl.source.spawns[0].params = [0, 0, 0, 4, 100, 0x80, 1, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0];
+        lvl.ngn.creatures.push(ngn::Creature { id: 9, name: "RED".into(), nodes: Vec::new(), shared_textures: Vec::new(), shared_materials: Vec::new(), shared_vertices: Vec::new(), patches: Vec::new(), animations: Vec::new() });
+        lvl.creature_types = vec![(9, "RED".into())];
+        let tri = [Vec3::new(-1e5, 0.0, -1e5), Vec3::new(1e5, 0.0, -1e5), Vec3::new(0.0, 0.0, 1e5)];
+        lvl.picks.items.insert(0, Pickable { target: Target::Instance { layer: 0, index: 0 }, shape: Shape::mesh(vec![tri], vec![None]).unwrap() });
+        lvl.outlines.insert(0, vec![tri]);
+        lvl.instance_count = 1;
+        lvl.rebuild();
+        lvl
+    }
+
+    fn down(x: f32, z: f32) -> Ray {
+        Ray { origin: Vec3::new(x, -5000.0, z), dir: Vec3::Y }
+    }
+
+    #[test]
+    fn added_things_edit_like_the_rest_and_undo() {
+        let mut lvl = floored();
+        assert_eq!(lvl.add(New::Creature(9), &Ray { origin: -100.0 * Vec3::Y, dir: -Vec3::Y }), None, "no floor there");
+        let t = lvl.add(New::Creature(9), &down(700.0, 900.0)).unwrap();
+        assert_eq!((t, lvl.spawns[2].pos), (Target::Spawn(2), [700, 0, 900]));
+        assert_eq!(lvl.spawns[2].params[3], 4, "alive, like the level's own");
+        lvl.set_spawn_facing(2, 90.0, None);
+        lvl.set_spawn_pos(2, [1, 2, 3], None);
+        let d = lvl.duplicate(t).unwrap();
+        assert_eq!((d, lvl.spawns[3].pos, lvl.spawns[3].params[2]), (Target::Spawn(3), [1 + BESIDE, 2, 3], 64));
+        lvl.remove_spawn(2);
+        assert_eq!((lvl.spawns.len(), lvl.spawns[2].pos), (3, [1 + BESIDE, 2, 3]));
+        while lvl.undo() {}
+        assert_eq!(lvl.spawns.len(), 2);
+        assert!(!lvl.dirty());
+
+        let p = lvl.add(New::Pickup(1), &down(50.0, 60.0)).unwrap();
+        assert_eq!((p, lvl.pickups[2].pos[0], lvl.pickups[2].added), (Target::Pickup(2), 50, Some(0)));
+        lvl.set_pickup_id(2, 2);
+        lvl.set_pickup_pos(2, [9, 9, 9], None);
+        assert_eq!(lvl.duplicate(p), Some(Target::Pickup(3)));
+        assert_eq!((lvl.pickups[3].id, lvl.pickups[3].pos), (2, [9 + BESIDE, 9, 9]));
+        lvl.remove_pickup(2);
+        assert_eq!((lvl.pickups.len(), lvl.pickups[2].pos[0]), (3, 9 + BESIDE));
+        let saved = Scene::parse(&lvl.doc.scene.to_toml()).unwrap();
+        assert_eq!(saved, lvl.doc.scene);
+        assert!(saved.pickups.is_empty(), "the level's own pickups untouched");
+        while lvl.undo() {}
+        assert_eq!(lvl.pickups.len(), 2);
+    }
+
+    #[test]
+    fn more_creatures_than_the_original_game_had_room_for() {
+        let mut lvl = floored();
+        for n in 0..100 {
+            assert_eq!(lvl.add(New::Creature(9), &down(0.0, 0.0)), Some(Target::Spawn(2 + n)));
+        }
+        assert_eq!(lvl.duplicate(Target::Spawn(101)), Some(Target::Spawn(102)));
+    }
+
     #[test]
     fn save_writes_only_to_editor_mods_and_loads_back() {
         let root = std::env::temp_dir().join(format!("ts2-editor-save-{}", std::process::id()));
@@ -798,5 +1065,40 @@ mod tests {
             }
             assert!(edges.values().all(|&n| n == 2));
         }
+    }
+
+    /// With the user's game: a creature from another level is added, copied, retyped, undone and
+    /// saved like the rest.
+    #[test]
+    fn a_creature_from_another_level_is_edited_like_the_rest() {
+        let Some(game) = std::env::var_os("TS2_GAME_DIR").map(PathBuf::from) else {
+            eprintln!("skipped: TS2_GAME_DIR not set");
+            return;
+        };
+        let mods = std::env::temp_dir().join(format!("opents2-guests-{}", std::process::id()));
+        let dir = create_editor_mod(&mods, "guests").unwrap();
+        let mut lvl = EditorLevel::load(&game, 1, Some(&dir)).unwrap();
+        let textures = lvl.ngn.textures.len();
+        let id = lvl.offers.iter().find(|o| o.name == "BUZZARD").unwrap().id;
+        let cam = crate::ui::start_camera(&lvl);
+        let ray = cam.ray(glam::Vec2::new(640.0, 500.0), glam::Vec2::new(1280.0, 720.0));
+        let Some(Target::Spawn(i)) = lvl.add(New::Creature(id), &ray) else { panic!("not placed") };
+        assert_eq!((lvl.spawns[i].creature, lvl.doc.scene.creatures[0].from), (id, Some(11)));
+        assert!(lvl.ngn.textures.len() > textures && lvl.texture_version > 0);
+        assert!(lvl.can_duplicate(Target::Spawn(i)));
+        lvl.duplicate(Target::Spawn(i)).unwrap();
+        assert_eq!(lvl.spawns[i + 1].params, lvl.spawns[i].params);
+        lvl.set_spawn_type(i + 1, "ZURG1");
+        assert_eq!(lvl.doc.scene.creatures[1].from, None);
+        lvl.set_spawn_type(i + 1, "FATBLOKE");
+        assert_eq!(lvl.doc.scene.creatures[1].from, Some(11));
+        lvl.save(&dir).unwrap();
+        let again = EditorLevel::load(&game, 1, Some(&dir)).unwrap();
+        assert_eq!(again.spawns, lvl.spawns);
+        while lvl.undo() {}
+        assert_eq!(lvl.spawns.len(), i);
+        while lvl.redo() {}
+        assert_eq!(again.spawns, lvl.spawns);
+        std::fs::remove_dir_all(&mods).unwrap();
     }
 }
