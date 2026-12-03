@@ -6,18 +6,21 @@
 //! applied with the same engine code the game uses (`ts2::scenefile`), so what the editor shows
 //! is what the game will load. Only the near set (`.ngn` layer 0) is shown and picked.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::Vec3;
 use ts2::bmp::Image;
 use ts2::formats::leveldat::{Object, PickupPoint};
+use ts2::formats::terrain::{self, Terrain};
 use ts2::formats::{exe, ngn, packets};
 use ts2::pickups::Kind;
+use ts2::pieces::{self, Placing};
 use ts2::scene::{self, Batch, Blend, GpuVertex};
 use ts2::guests::{Guests, Offer};
-use ts2::scenefile::{self, NewCreature, Scene};
+use ts2::scenefile::{self, NewCreature, NewPiece, PieceEdit, Scene};
 
 use crate::pick::{Hit, PickSet, Pickable, Ray, Shape, Target};
 
@@ -32,6 +35,8 @@ pub struct SpawnInfo {
     pub pos: [i32; 3],
     /// The record bytes after the id (byte 2 is the facing, a 256-step turn).
     pub params: [u8; 19],
+    /// Against its normal size.
+    pub size: f32,
 }
 
 impl SpawnInfo {
@@ -125,6 +130,9 @@ struct Source {
     /// The game folder, for creatures from other levels, and what they have brought so far.
     game: Option<PathBuf>,
     guests: Guests,
+    /// The `.ngn`'s own level pieces, and the level's collision.
+    layers: Vec<ngn::Layer>,
+    terrain: Option<Terrain>,
 }
 
 pub struct EditorLevel {
@@ -141,9 +149,9 @@ pub struct EditorLevel {
     pub picks: PickSet,
     /// The triangles drawn for each pickable, parallel to `picks.items`: the highlight.
     pub outlines: Vec<Vec<[Vec3; 3]>>,
-    /// The level pieces (never change).
+    /// The level pieces, but for the changed and added ones.
     pub geometry: Vec<Batch>,
-    /// Creatures and pickup markers (rebuilt after each edit).
+    /// Creatures, pickup markers, and changed and added pieces (rebuilt after each edit).
     pub actors: Vec<Batch>,
     /// Creature types that can be added or chosen: those with a model in this level that behave
     /// by themselves, so not bosses or characters the level's scripts need (id, name).
@@ -162,15 +170,23 @@ pub struct EditorLevel {
     last_key: Option<String>,
     /// Bumped when the textures change, so the renderer knows to reload them.
     pub texture_version: u64,
+    /// Bumped when `geometry` changes.
+    pub geometry_version: u64,
     /// Bumped when creatures or pickups change.
     pub actor_version: u64,
     source: Source,
     /// Instance pickables (fixed), before the actors in `picks`.
     instance_count: usize,
+    /// The piece edits as last built into `ngn`.
+    built: (Vec<PieceEdit>, Vec<NewPiece>),
+    /// Whether original pieces have collision, as found so far.
+    collides: RefCell<HashMap<usize, bool>>,
 }
 
 /// Half-size of the marker drawn for a pickup and a creature without a model (level units).
 const MARKER: f32 = 48.0;
+/// Instance flag of pieces drawn over others in the same place: markings, and some floors.
+const DECAL: u32 = 0x80000;
 /// How far along x a duplicate stands from its original (level units).
 const BESIDE: i32 = 350;
 
@@ -196,7 +212,8 @@ impl EditorLevel {
             _ => (Vec::new(), Vec::new()),
         };
         let start = game_exe.as_ref().and_then(|e| e.player_start(internal).ok()).map(|s| (Vec3::from(s.pos), s.yaw_radians()));
-        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new(), game: Some(game.to_owned()), guests: Guests::default() };
+        let terrain = terrain::path_for(&path).and_then(|p| std::fs::read(p).ok()).and_then(|b| terrain::parse(&b).ok());
+        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new(), game: Some(game.to_owned()), guests: Guests::default(), layers: Vec::new(), terrain };
         let doc = match mod_dir {
             Some(d) => load_doc(d, number, &ngn)?,
             None => Doc::default(),
@@ -209,25 +226,20 @@ impl EditorLevel {
     /// Builds the level from data already loaded (the tests' way in): `points` are the list 63
     /// pickups, `objects` the level's special objects.
     pub fn from_lists(number: usize, ngn: ngn::Ngn, spawns: Vec<packets::Spawn>, points: Vec<PickupPoint>, objects: Vec<Option<Object>>, doc: Doc) -> EditorLevel {
-        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new(), game: None, guests: Guests::default() };
+        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new(), game: None, guests: Guests::default(), layers: Vec::new(), terrain: None };
         EditorLevel::from_parts(number, ngn, source, None, doc)
     }
 
     fn from_parts(number: usize, ngn: ngn::Ngn, mut source: Source, start: Option<(Vec3, f32)>, doc: Doc) -> EditorLevel {
         source.textures = ngn.textures.iter().map(|t| t.bmp.clone()).collect();
+        source.layers = ngn.layers.clone();
         let specials = ngn.specials.iter().map(|s| ((s.layer, s.instance), s.id)).collect();
         let mut picks = PickSet::default();
         let mut outlines = Vec::new();
         let geometry = scene::level_batches_where(&ngn, |l, _, _| l == 0);
         for index in 0..ngn.layers.first().map_or(0, |l| l.instances.len()) {
-            let (mut tris, mut textures) = (Vec::new(), Vec::new());
-            for b in scene::instance_batches(&ngn, 0, index, [0; 3], 1.0) {
-                for t in b.vertices.chunks_exact(3) {
-                    tris.push([0, 1, 2].map(|k| Vec3::from(t[k].pos)));
-                    textures.push(b.texture);
-                }
-            }
-            if let Some(shape) = Shape::mesh(tris.clone(), textures) {
+            let (shape, tris) = piece_shape(&scene::instance_batches(&ngn, 0, index, [0; 3], 1.0));
+            if let Some(shape) = shape {
                 picks.items.push(Pickable { target: Target::Instance { layer: 0, index }, shape });
                 outlines.push(tris);
             }
@@ -280,9 +292,12 @@ impl EditorLevel {
             redo: Vec::new(),
             last_key: None,
             texture_version: 0,
+            geometry_version: 0,
             actor_version: 0,
             source,
             instance_count,
+            built: Default::default(),
+            collides: Default::default(),
         };
         lvl.apply_textures();
         lvl.rebuild();
@@ -302,8 +317,9 @@ impl EditorLevel {
                 self.texture_version += 1;
             }
         }
+        self.build_pieces(&scenes);
         scenefile::apply_all_spawns(&scenes, &mut spawns, &self.ngn, &self.source.guests);
-        self.spawns = spawns.iter().enumerate().map(|(index, s)| SpawnInfo { index, creature: s.creature, pos: s.pos, params: s.params }).collect();
+        self.spawns = spawns.iter().enumerate().map(|(index, s)| SpawnInfo { index, creature: s.creature, pos: s.pos, params: s.params, size: s.size }).collect();
         self.pickups = if self.source.has_pickups {
             let (p, listed) = scenefile::pickups_from(self.source.internal, self.source.points.clone(), &self.source.objects, self.source.exe.as_ref(), &scenes);
             // Extra batteries and the like are copies of the level's models.
@@ -329,7 +345,7 @@ impl EditorLevel {
             // Models face −z; facing 0 looks along +z.
             let yaw = s.params[2] as f32 / 256.0 * std::f32::consts::TAU + std::f32::consts::PI;
             let model = self.ngn.creatures.iter().find(|c| c.id == s.creature as usize);
-            let batches = model.map(|c| scene::creature_batches_turned(&self.ngn, c, origin, [0.0, yaw, 0.0], None)).unwrap_or_default();
+            let batches = model.map(|c| scene::creature_batches_scaled(&self.ngn, c, origin, [0.0, yaw, 0.0], s.size, None)).unwrap_or_default();
             let (shape, tris) = match scene::bounds(&batches) {
                 Some((lo, hi)) => {
                     let tris = batches.iter().flat_map(|b| b.vertices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| Vec3::from(t[k].pos)))).collect();
@@ -356,8 +372,48 @@ impl EditorLevel {
             self.picks.items.push(Pickable { target: Target::Pickup(p.index), shape: Shape::Sphere { centre: c, radius: MARKER * 1.4 } });
             self.outlines.push(tris);
         }
+        let changed = self.built.0.iter().map(|e| e.index);
+        let first = self.original_pieces();
+        for index in changed.chain(first..first + self.built.1.len()) {
+            let batches = scene::instance_batches(&self.ngn, 0, index, [0; 3], 1.0);
+            if index >= first
+                && let (Some(shape), tris) = piece_shape(&batches)
+            {
+                self.picks.items.push(Pickable { target: Target::Instance { layer: 0, index }, shape });
+                self.outlines.push(tris);
+            }
+            scene::merge(&mut actors, batches);
+        }
         self.actors = actors;
         self.actor_version += 1;
+    }
+
+    /// Rebuilds the level pieces if the scene's changes to them are new.
+    fn build_pieces(&mut self, scenes: &[Scene; 1]) {
+        let want = (scenes[0].pieces.clone(), scenes[0].new_pieces.clone());
+        if want == self.built {
+            return;
+        }
+        self.ngn.layers = self.source.layers.clone();
+        for w in pieces::apply(&mut self.ngn, scenes).1 {
+            eprintln!("scene file: {w}");
+        }
+        let set = |e: &[PieceEdit]| e.iter().map(|e| e.index).collect::<BTreeSet<_>>();
+        let (before, now) = (set(&self.built.0), set(&want.0));
+        for &index in before.union(&now) {
+            if let Some(k) = self.picks.items.iter().take(self.instance_count).position(|p| p.target == Target::Instance { layer: 0, index }) {
+                let (shape, tris) = piece_shape(&scene::instance_batches(&self.ngn, 0, index, [0; 3], 1.0));
+                // A deleted piece keeps its place, with nothing to hit.
+                self.picks.items[k].shape = shape.unwrap_or(Shape::Mesh { min: Vec3::ZERO, max: Vec3::ZERO, tris: Vec::new(), textures: Vec::new() });
+                self.outlines[k] = tris;
+            }
+        }
+        if before != now {
+            let first = self.source.layers.first().map_or(0, |l| l.instances.len());
+            self.geometry = scene::level_batches_where(&self.ngn, |l, i, _| l == 0 && i < first && !now.contains(&i));
+            self.geometry_version += 1;
+        }
+        self.built = want;
     }
 
     /// Puts the replaced textures (or the originals) into the level's texture table.
@@ -474,6 +530,120 @@ impl EditorLevel {
         });
     }
 
+    pub fn set_spawn_size(&mut self, i: usize, size: f32, key: Option<String>) {
+        let n = self.original_spawns();
+        self.edit(key, |d| match i.checked_sub(n) {
+            None => d.scene.spawn_mut(i).size = Some(size).filter(|s| *s != 1.0),
+            Some(k) => {
+                if let Some(c) = d.scene.creatures.get_mut(k) {
+                    c.size = Some(size).filter(|s| *s != 1.0);
+                }
+            }
+        });
+    }
+
+    // ---- Level pieces ----
+
+    /// How many pieces the level has of its own; those from this index on were added.
+    pub fn original_pieces(&self) -> usize {
+        self.source.layers.first().map_or(0, |l| l.instances.len())
+    }
+
+    /// Where piece `i` stands; None if it can't be edited (special objects belong to scripts).
+    pub fn piece(&self, i: usize) -> Option<Placing> {
+        match i.checked_sub(self.original_pieces()) {
+            None if self.specials.contains_key(&(0, i)) => None,
+            None => {
+                let at = pieces::placing(&self.source.layers, i)?;
+                Some(self.doc.scene.pieces.iter().find(|e| e.index == i).map_or(at, |e| e.placing(at)))
+            }
+            Some(k) => self.doc.scene.new_pieces.get(k).map(|n| Placing { pos: n.pos, turn: n.turn, size: n.size }),
+        }
+    }
+
+    /// Does original piece `i` have collision, which stays where it is?
+    pub fn piece_collides(&self, i: usize) -> bool {
+        *self.collides.borrow_mut().entry(i).or_insert_with(|| {
+            let Some(inst) = self.source.layers.first().and_then(|l| l.instances.get(i)) else { return false };
+            // The original shape, whatever the edits.
+            let alone = ngn::Ngn {
+                chunks: Vec::new(),
+                specials: Vec::new(),
+                textures: Vec::new(),
+                creatures: Vec::new(),
+                layers: vec![ngn::Layer { meshes: self.source.layers[0].meshes.get(inst.mesh as usize).cloned().into_iter().collect(), instances: vec![ngn::Instance { mesh: 0, ..*inst }] }],
+            };
+            let (_, tris) = piece_shape(&scene::instance_batches(&alone, 0, 0, [0; 3], 1.0));
+            self.source.terrain.as_ref().is_some_and(|t| pieces::has_collision(t, &tris))
+        })
+    }
+
+    /// Does piece `i`, changed or added, collide where it now stands?
+    pub fn piece_solid(&self, i: usize) -> bool {
+        match i.checked_sub(self.original_pieces()) {
+            None => self.doc.scene.pieces.iter().find(|e| e.index == i).and_then(|e| e.solid).unwrap_or_else(|| self.piece_collides(i)),
+            Some(k) => self.doc.scene.new_pieces.get(k).is_some_and(|n| n.solid),
+        }
+    }
+
+    pub fn piece_edited(&self, i: usize) -> bool {
+        i >= self.original_pieces() || self.doc.scene.pieces.iter().any(|e| e.index == i)
+    }
+
+    /// Changes piece `i`. What isn't as the level has it is kept in the edit.
+    pub fn set_piece(&mut self, i: usize, at: Placing, solid: bool, key: Option<String>) {
+        let n = self.original_pieces();
+        let was = pieces::placing(&self.source.layers, i);
+        self.edit(key, |d| match i.checked_sub(n) {
+            None => {
+                let Some(was) = was else { return };
+                let e = d.scene.piece_mut(i);
+                e.pos = Some(at.pos).filter(|p| *p != was.pos);
+                e.turn = Some(at.turn).filter(|t| *t != was.turn);
+                e.size = Some(at.size).filter(|s| *s != was.size);
+                e.solid = Some(solid);
+            }
+            Some(k) => {
+                if let Some(p) = d.scene.new_pieces.get_mut(k) {
+                    *p = NewPiece { copy: p.copy, pos: at.pos, turn: at.turn, size: at.size, solid };
+                }
+            }
+        });
+    }
+
+    pub fn remove_piece(&mut self, i: usize) {
+        let n = self.original_pieces();
+        self.edit(None, |d| match i.checked_sub(n) {
+            None => d.scene.piece_mut(i).remove = true,
+            Some(k) => {
+                if k < d.scene.new_pieces.len() {
+                    d.scene.new_pieces.remove(k);
+                }
+            }
+        });
+    }
+
+    pub fn reset_piece(&mut self, i: usize) {
+        self.edit(None, |d| d.scene.pieces.retain(|e| e.index != i));
+    }
+
+    /// A copy of piece `i` against its side, along its longer one: floors and walls carry on.
+    fn duplicate_piece(&mut self, i: usize) -> Option<Target> {
+        let at = self.piece(i)?;
+        let tris = self.outline(Target::Instance { layer: 0, index: i });
+        let lo = tris.iter().flatten().copied().reduce(Vec3::min)?;
+        let size = tris.iter().flatten().copied().reduce(Vec3::max)? - lo;
+        let mut pos = at.pos;
+        let axis = if size.x >= size.z { 0 } else { 2 };
+        pos[axis] += (size[axis] * 2.0).round() / 2.0;
+        let added = i.checked_sub(self.original_pieces()).map(|k| &self.doc.scene.new_pieces[k]);
+        let copy = added.map_or(i, |n| n.copy);
+        // Solid until told otherwise, but for markings lying on something else.
+        let solid = added.map_or_else(|| self.source.layers[0].instances[copy].flags & DECAL == 0 || self.piece_collides(copy), |n| n.solid);
+        self.edit(None, |d| d.scene.new_pieces.push(NewPiece { copy, pos, turn: at.turn, size: at.size, solid }));
+        Some(Target::Instance { layer: 0, index: self.original_pieces() + self.doc.scene.new_pieces.len() - 1 })
+    }
+
     pub fn remove_spawn(&mut self, i: usize) {
         let n = self.original_spawns();
         self.edit(None, |d| match i.checked_sub(n) {
@@ -523,9 +693,9 @@ impl EditorLevel {
 
     // ---- Adding ----
 
-    /// (creatures, pickups) added so far. When undo changes it, indices of added things shift.
-    pub fn added(&self) -> (usize, usize) {
-        (self.doc.scene.creatures.len(), self.doc.scene.new_pickups.len())
+    /// (creatures, pickups, pieces) added so far. When undo changes it, indices of added things shift.
+    pub fn added(&self) -> (usize, usize, usize) {
+        (self.doc.scene.creatures.len(), self.doc.scene.new_pickups.len(), self.doc.scene.new_pieces.len())
     }
 
     fn add_creature(&mut self, c: NewCreature) -> Option<Target> {
@@ -571,7 +741,7 @@ impl EditorLevel {
                 let fights = scenefile::template(&home.source.spawns, id).is_some_and(|t| ts2::creatures::Record::from_params(&home.source.spawns[t].params).flags & 0x100 != 0);
                 let to = ray.origin - floor;
                 let facing = if fights { 0.0 } else { to.x.atan2(to.z).to_degrees().rem_euclid(360.0).round() };
-                self.add_creature(NewCreature { creature: self.creature_name(id), pos, facing, like: None, from })
+                self.add_creature(NewCreature { creature: self.creature_name(id), pos, facing, like: None, from, size: None })
             }
             New::Pickup(id) => self.add_pickup(PickupPoint { pos, id }),
         }
@@ -582,7 +752,7 @@ impl EditorLevel {
         match target {
             Target::Spawn(i) => self.spawns.get(i).is_some_and(|s| self.creature_types.iter().any(|(id, _)| *id == s.creature) || self.offers.iter().any(|o| o.id == s.creature)),
             Target::Pickup(i) => self.pickups.get(i).is_some_and(|p| self.pickup_types.iter().any(|(_, kind)| *kind == p.kind)),
-            Target::Instance { .. } => false,
+            Target::Instance { index, .. } => self.piece(index).is_some(),
         }
     }
 
@@ -602,13 +772,13 @@ impl EditorLevel {
                     // Its own settings, unless it's another type now or one scripts look for.
                     None => Some(i).filter(|&i| self.source.spawns[i].creature == s.creature && scenefile::stands_alone(&self.source.spawns[i])),
                 };
-                self.add_creature(NewCreature { creature: self.creature_name(s.creature), pos: beside(s.pos), facing: s.facing_degrees(), like, from })
+                self.add_creature(NewCreature { creature: self.creature_name(s.creature), pos: beside(s.pos), facing: s.facing_degrees(), like, from, size: Some(s.size).filter(|s| *s != 1.0) })
             }
             Target::Pickup(i) => {
                 let p = &self.pickups[i];
                 self.add_pickup(PickupPoint { pos: beside(p.pos), id: p.id })
             }
-            Target::Instance { .. } => None,
+            Target::Instance { index, .. } => self.duplicate_piece(index),
         }
     }
 
@@ -642,11 +812,12 @@ impl EditorLevel {
     /// Where a click puts the object `target`: on the level surface under `ray`, keeping the
     /// object's height above the floor it stands over now. None if the ray hits no level piece.
     pub fn drop_point(&self, target: Target, ray: &Ray) -> Option<[i32; 3]> {
-        let hit = self.picks.pick_where(ray, |t| matches!(t, Target::Instance { .. }))?;
+        let hit = self.picks.pick_where(ray, |t| matches!(t, Target::Instance { .. }) && t != target)?;
         let now = match target {
             Target::Spawn(i) => self.spawns.get(i)?.pos,
             Target::Pickup(i) => self.pickups.get(i)?.pos,
-            Target::Instance { .. } => return None,
+            // Its base goes on the surface.
+            Target::Instance { .. } => return Some(hit.point.to_array().map(|v| v.round() as i32)),
         };
         let gap = self.floor_gap(Vec3::from(now.map(|v| v as f32))).unwrap_or(0.0);
         let p = hit.point - Vec3::Y * gap;
@@ -727,7 +898,10 @@ impl EditorLevel {
                     Some(id) => row("Kind", format!("Special object {id}")),
                     None => row("Kind", "Level piece".into()),
                 }
-                row("Source", format!("{file}: layer {layer}, instance {index}"));
+                match index.checked_sub(self.original_pieces()) {
+                    None => row("Source", format!("{file}: layer {layer}, instance {index}")),
+                    Some(k) => row("Source", format!("added (a copy of piece {})", self.doc.scene.new_pieces.get(k).map_or(0, |n| n.copy))),
+                }
                 let mesh = self.ngn.layers[layer].meshes.get(inst.mesh as usize);
                 row("Mesh", format!("{} {}", inst.mesh, mesh.map_or("", |m| m.name.as_str())));
                 row("Position", xyz(inst.pos.map(|v| v.round() as i32)));
@@ -798,7 +972,8 @@ impl EditorLevel {
 
     /// Re-picks `hit`'s target after an edit; None if it's gone (removed).
     pub fn still_there(&self, hit: Hit) -> Option<Hit> {
-        self.picks.get(hit.target).map(|_| hit)
+        // A deleted piece keeps its place in the list.
+        (!self.outline(hit.target).is_empty()).then_some(hit)
     }
 }
 
@@ -859,6 +1034,18 @@ fn load_doc(mod_dir: &Path, number: usize, ngn: &ngn::Ngn) -> Result<Doc, String
     Ok(doc)
 }
 
+/// A piece's shape to pick and its triangles.
+fn piece_shape(batches: &[Batch]) -> (Option<Shape>, Vec<[Vec3; 3]>) {
+    let (mut tris, mut textures) = (Vec::new(), Vec::new());
+    for b in batches {
+        for t in b.vertices.chunks_exact(3) {
+            tris.push([0, 1, 2].map(|k| Vec3::from(t[k].pos)));
+            textures.push(b.texture);
+        }
+    }
+    (Shape::mesh(tris.clone(), textures), tris)
+}
+
 fn box_tris(min: Vec3, max: Vec3) -> Vec<[Vec3; 3]> {
     let c = |i: usize| Vec3::new(if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z });
     let faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
@@ -893,7 +1080,7 @@ mod tests {
     }
 
     fn spawn(creature: u8, pos: [i32; 3]) -> packets::Spawn {
-        packets::Spawn { pos, creature, params: [0; 19] }
+        packets::Spawn { pos, creature, params: [0; 19], size: 1.0 }
     }
 
     fn level() -> EditorLevel {
@@ -1099,6 +1286,62 @@ mod tests {
         assert_eq!(lvl.spawns.len(), i);
         while lvl.redo() {}
         assert_eq!(again.spawns, lvl.spawns);
+        std::fs::remove_dir_all(&mods).unwrap();
+    }
+
+    /// With the user's game: pieces are copied, changed, deleted, undone, saved and reopened.
+    #[test]
+    fn level_pieces_are_edited() {
+        let Some(game) = std::env::var_os("TS2_GAME_DIR").map(PathBuf::from) else {
+            eprintln!("skipped: TS2_GAME_DIR not set");
+            return;
+        };
+        let mods = std::env::temp_dir().join(format!("opents2-pieces-{}", std::process::id()));
+        let dir = create_editor_mod(&mods, "pieces").unwrap();
+        let mut lvl = EditorLevel::load(&game, 2, Some(&dir)).unwrap();
+        // The floor under Buzz's start.
+        let down = |lvl: &EditorLevel| lvl.picks.pick_where(&Ray { origin: lvl.start.unwrap().0 - Vec3::Y * 100.0, dir: Vec3::Y }, |t| matches!(t, Target::Instance { .. })).map(|h| h.target);
+        let Some(Target::Instance { index: floor, .. }) = down(&lvl) else { panic!() };
+        assert!(lvl.piece_collides(floor));
+        let (picks, first) = (lvl.picks.items.len(), lvl.original_pieces());
+        let (geometry, width) = (lvl.geometry.len(), |lvl: &EditorLevel, index| {
+            let t = lvl.outline(Target::Instance { layer: 0, index });
+            let x = || t.iter().flatten().map(|p| p.x);
+            (x().fold(f32::MAX, f32::min), x().fold(f32::MIN, f32::max))
+        });
+
+        let copy = lvl.duplicate(Target::Instance { layer: 0, index: floor }).unwrap();
+        assert_eq!(copy, Target::Instance { layer: 0, index: first });
+        assert_eq!(lvl.picks.items.len(), picks + 1);
+        assert!(lvl.piece_solid(first) && !lvl.outline(copy).is_empty());
+        let (a, b) = (width(&lvl, floor), width(&lvl, first));
+        let at = lvl.piece(first).unwrap();
+        lvl.set_piece(first, Placing { size: [2.0, 1.0, 1.0], ..at }, true, None);
+        let c = width(&lvl, first);
+        assert!(((c.1 - c.0) - 2.0 * (b.1 - b.0)).abs() < 1.0 && ((b.1 - b.0) - (a.1 - a.0)).abs() < 1.0, "{a:?} {b:?} {c:?}");
+
+        // The original: moved, put back (no edit left), deleted.
+        let was = lvl.piece(floor).unwrap();
+        lvl.set_piece(floor, Placing { pos: [was.pos[0], was.pos[1] + 500.0, was.pos[2]], ..was }, true, None);
+        assert_eq!(lvl.doc.scene.pieces.len(), 1);
+        lvl.set_piece(floor, was, true, None);
+        assert!(lvl.doc.scene.pieces.is_empty());
+        lvl.remove_piece(floor);
+        assert!(lvl.outline(Target::Instance { layer: 0, index: floor }).is_empty() && down(&lvl) != Some(Target::Instance { layer: 0, index: floor }));
+
+        lvl.save(&dir).unwrap();
+        let again = EditorLevel::load(&game, 2, Some(&dir)).unwrap();
+        assert_eq!((again.outlines.len(), again.piece(first)), (lvl.outlines.len(), lvl.piece(first)));
+        assert_eq!(again.outlines, lvl.outlines);
+        while lvl.undo() {}
+        assert_eq!((lvl.picks.items.len(), lvl.geometry.len()), (picks, geometry));
+        assert_eq!(down(&lvl), Some(Target::Instance { layer: 0, index: floor }));
+
+        // A creature's size.
+        lvl.set_spawn_size(0, 2.0, None);
+        assert_eq!(lvl.spawns[0].size, 2.0);
+        lvl.set_spawn_size(0, 1.0, None);
+        assert!(lvl.doc.scene.is_empty());
         std::fs::remove_dir_all(&mods).unwrap();
     }
 }

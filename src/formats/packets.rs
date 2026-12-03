@@ -176,6 +176,8 @@ pub struct Spawn {
     pub creature: u8,
     /// Remaining 19 bytes; not decoded yet (facing, behaviour parameters, ...).
     pub params: [u8; 19],
+    /// Deviation (mod): how much bigger than normal (1 = as the original); not in the file.
+    pub size: f32,
 }
 
 pub fn spawns(packet: &Packet) -> Vec<Spawn> {
@@ -189,6 +191,7 @@ pub fn spawns(packet: &Packet) -> Vec<Spawn> {
             pos: [0, 1, 2].map(|k| i32::from_le_bytes(r[4 * k..4 * k + 4].try_into().unwrap())),
             creature: r[12],
             params: r[13..32].try_into().unwrap(),
+            size: 1.0,
         })
         .collect()
 }

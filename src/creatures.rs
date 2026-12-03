@@ -119,6 +119,9 @@ pub struct Creature {
     /// A script's override of its hit ellipsoid (offset y, radius), as level 3 grows and
     /// shrinks the slime's table.
     pub hit_size: Option<(i32, i32)>,
+    /// Deviation (mod): a scene file's size for it (1 = as the original): its model, hit shapes
+    /// and shadow, on top of what scripts do to its scale.
+    pub size: f32,
     /// The report of its last shared update (0x4076F0's struct), for level scripts that run
     /// as its routine: the final arena's bosses only attack with `chase` bit 1 set.
     pub step: Step,
@@ -177,6 +180,11 @@ pub fn in_zone(c: &Creature, p: [i32; 3]) -> bool {
 }
 
 impl Creature {
+    /// `v`, a length of its type's, at its own size.
+    fn sized(&self, v: i16) -> i32 {
+        (v as f32 * self.size) as i32
+    }
+
     /// Points its script at word `pc` of its own behaviour script, starting there now.
     pub fn set_script(&mut self, pc: usize) {
         self.pc = pc;
@@ -337,7 +345,7 @@ impl Creatures {
     /// height the creature keeps to (+0x60) when it does so (flag 0x20, not 0x40 if hovering).
     pub fn shadows(&self, world: &World, out: &mut Vec<crate::shadows::Shadow>) {
         for c in self.slots.iter().filter(|c| c.id != 0 && c.health > 0 && c.active) {
-            let size = self.shadow_sizes.get(c.id as usize).copied().unwrap_or(0) as i32;
+            let size = c.sized(self.shadow_sizes.get(c.id as usize).copied().unwrap_or(0));
             if size == 0 {
                 continue;
             }
@@ -449,6 +457,7 @@ impl Creatures {
                 in_reach: false,
                 scale: 0x1000,
                 hit_size: None,
+                size: s.size,
                 step: Step::default(),
             };
             c.reset(&mut cr, true);
@@ -509,7 +518,7 @@ impl Creatures {
         let angles = c.angles.map(|a| a as f32 * std::f32::consts::TAU / 4096.0);
         let angles = [angles[0], angles[1] + std::f32::consts::PI, angles[2]];
         crate::scene::creature_node_point(c.pos.map(|v| v as f32 / 32.0), angles,
-            c.scale as f32 / 4096.0, animation, c.time as f32 / 65536.0, node, point)
+            c.scale as f32 / 4096.0 * c.size, animation, c.time as f32 / 65536.0, node, point)
             .map(|p| p.map(|v| (v * 32.0) as i32))
     }
 
@@ -545,6 +554,11 @@ impl Creatures {
         if let Some((oy, r)) = c.hit_size {
             e.offset[1] = oy.clamp(-0x8000, 0x7FFF) as i16;
             e.radius = r.clamp(1, 0x7FFF) as i16;
+        }
+        if c.size != 1.0 {
+            let fit = |v: i16| c.sized(v).clamp(-0x7FFF, 0x7FFF) as i16;
+            e.offset = e.offset.map(fit);
+            e.radius = fit(e.radius).max(1);
         }
         e
     }
@@ -2053,8 +2067,8 @@ impl Creatures {
             let sh = self.shape(c.id);
             // In i64: the later levels are big enough (level 14 spans over 10^6 object units)
             // that these squares and products wrap in i32, making far creatures "touch" Buzz.
-            let sp = [0, 1, 2].map(|j| (sh.sphere[j] as i64 + c.pos[j] as i64 - chest[j] as i64) >> 5);
-            let rr = (sh.sphere[3] as i32 + reach) as i64;
+            let sp = [0, 1, 2].map(|j| (c.sized(sh.sphere[j]) as i64 + c.pos[j] as i64 - chest[j] as i64) >> 5);
+            let rr = (c.sized(sh.sphere[3]) + reach) as i64;
             if c.hit_size.is_none() && sp[0] * sp[0] + sp[1] * sp[1] + sp[2] * sp[2] >= rr * rr {
                 continue;
             }

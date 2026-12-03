@@ -3263,10 +3263,10 @@ impl Viewer {
                         let t = anim.map_or(0.0, |a| (c.time as f32 / 65536.0).min((a.frame_count.max(1) - 1) as f32));
                         let r = |a: i32| a as f32 / 4096.0 * std::f32::consts::TAU;
                         let angles = [r(c.angles[0]), r(c.angles[1]) + self.player_yaw_offset, r(c.angles[2])];
-                        let s = c.scale as f32 / 4096.0;
+                        let s = c.scale as f32 / 4096.0 * c.size;
                         let mut cb = match c.scale_y {
-                            Some(y) => scene::creature_batches_scaled_xyz(&self.ngn, &self.ngn.creatures[ci], pos, angles, [s, y as f32 / 4096.0, s], anim.map(|a| (a, t))),
-                            None if c.scale == 0x1000 => scene::creature_batches_turned(&self.ngn, &self.ngn.creatures[ci], pos, angles, anim.map(|a| (a, t))),
+                            Some(y) => scene::creature_batches_scaled_xyz(&self.ngn, &self.ngn.creatures[ci], pos, angles, [s, y as f32 / 4096.0 * c.size, s], anim.map(|a| (a, t))),
+                            None if s == 1.0 => scene::creature_batches_turned(&self.ngn, &self.ngn.creatures[ci], pos, angles, anim.map(|a| (a, t))),
                             None => scene::creature_batches_scaled(&self.ngn, &self.ngn.creatures[ci], pos, angles, s, anim.map(|a| (a, t))),
                         };
                         // +0x34: lit up in the light colour (a hurt boss's flash at 0x2000, double
@@ -5228,6 +5228,11 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     if let Some(game) = std::path::Path::new(path).ancestors().nth(3) {
         guests.gather(&mut ngn, game, &scenes);
     }
+    // Deviation (mod): level pieces scene files add or change.
+    let (solids, warnings) = ts2::pieces::apply(&mut ngn, &scenes);
+    for w in warnings {
+        eprintln!("scene file: {w}");
+    }
     // Deviation (mod): a play-as creature's textures join the level's table before it is uploaded.
     let play_as = build_play_as(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
     let skate = build_skate(&mut ngn, std::path::Path::new(path).ancestors().nth(3));
@@ -5309,7 +5314,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
                 None
             }
         });
-    let world = match &terrain {
+    let mut world = match &terrain {
         Some(t) => {
             println!("collision from the original terrain file ({} objects; K shows it)", t.objects.len());
             game::World::from_terrain(t)
@@ -5319,6 +5324,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
             game::World::from_batches(&level)
         }
     };
+    world.add_solids(&solids);
     // The game's random bytes (data/rand.dat, next to the levelNN folders): idle fidgets.
     let random_table = std::path::Path::new(path).parent().and_then(|d| d.parent()).and_then(|d| std::fs::read(d.join("rand.dat")).ok());
     // Poles and ropes from the level's .dat file (list 61).

@@ -42,6 +42,7 @@ pub mod look;
 pub mod modding;
 pub mod particles;
 pub mod pause;
+pub mod pieces;
 pub mod pickups;
 pub mod png;
 pub mod rain;

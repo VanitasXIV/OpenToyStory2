@@ -9,6 +9,7 @@
 //! pos = [12852, 0, 959]   # level units
 //! facing = 90.0           # degrees (stored in 256 steps)
 //! type = "REX"            # a creature of this level's .ngn
+//! size = 2.0              # against its normal size
 //! [[spawn]]
 //! index = 3
 //! remove = true
@@ -22,9 +23,20 @@
 //! facing = 0.0
 //! like = 17               # optional: copy this original spawn's settings
 //! from = 4                # optional: the launcher level it comes from (`guests`); `like` is then a spawn of that level
+//! size = 0.5              # optional
 //! [[new_pickup]]     # an added pickup
 //! id = 16                 # as [[pickup]]
 //! pos = [0, 0, 0]
+//! [[piece]]               # an original level piece (an instance of the .ngn's first layer), changed
+//! index = 12
+//! pos = [0.0, 0.0, 0.0]   # the middle of its base
+//! turn = 90.0             # degrees about the vertical
+//! size = [2.0, 1.0, 1.0]  # along x, y and z, before turning
+//! solid = true            # collides where it now is (its old collision stays: `pieces`)
+//! remove = true
+//! [[new_piece]]           # an added piece: a copy of an original one
+//! copy = 12
+//! pos = [0.0, 0.0, 0.0]
 //! ```
 //!
 //! An added (or retyped) creature needs the rest of its record: behaviour script, health, what
@@ -47,6 +59,7 @@ use crate::formats::leveldat::PickupPoint;
 use crate::formats::packets::Spawn;
 use crate::guests::Guests;
 use crate::pickups::Kind;
+use crate::pieces::Placing;
 
 /// Height (level units, +Y down) a removed pickup is parked at; room to spare below i32::MIN
 /// for the engine's arithmetic on it.
@@ -62,6 +75,68 @@ pub struct Scene {
     pub creatures: Vec<NewCreature>,
     #[serde(default, rename = "new_pickup", skip_serializing_if = "Vec::is_empty")]
     pub new_pickups: Vec<PickupPoint>,
+    #[serde(default, rename = "piece", skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<PieceEdit>,
+    #[serde(default, rename = "new_piece", skip_serializing_if = "Vec::is_empty")]
+    pub new_pieces: Vec<NewPiece>,
+}
+
+/// A changed level piece (see `pieces`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PieceEdit {
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solid: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remove: bool,
+}
+
+/// An added level piece: a copy of original piece `copy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewPiece {
+    pub copy: usize,
+    pub pos: [f32; 3],
+    #[serde(default)]
+    pub turn: f32,
+    #[serde(default = "full_size")]
+    pub size: [f32; 3],
+    #[serde(default = "yes")]
+    pub solid: bool,
+}
+
+fn full_size() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl PieceEdit {
+    /// `solid` alone changes nothing: where it always stood, the level's own collision does.
+    pub fn is_empty(&self) -> bool {
+        self.pos.is_none() && self.turn.is_none() && self.size.is_none() && !self.remove
+    }
+
+    /// Takes over what `e` says.
+    pub fn merge(&mut self, e: PieceEdit) {
+        self.pos = e.pos.or(self.pos);
+        self.turn = e.turn.or(self.turn);
+        self.size = e.size.or(self.size);
+        self.solid = e.solid.or(self.solid);
+        self.remove |= e.remove;
+    }
+
+    /// Where it puts a piece that stood at `at`.
+    pub fn placing(&self, at: Placing) -> Placing {
+        Placing { pos: self.pos.unwrap_or(at.pos), turn: self.turn.unwrap_or(at.turn), size: self.size.unwrap_or(at.size) }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +150,9 @@ pub struct SpawnEdit {
     /// A creature name from the level's `.ngn` (as `creatures.cfg`).
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub creature: Option<String>,
+    /// Against its normal size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub remove: bool,
 }
@@ -104,6 +182,16 @@ pub struct NewCreature {
     /// The launcher level it comes from, if not this one (`guests`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<usize>,
+    /// Against its normal size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+}
+
+/// The sizes a creature can have.
+pub const SIZES: std::ops::RangeInclusive<f32> = 0.25..=5.0;
+
+fn fit(size: f32) -> f32 {
+    size.clamp(*SIZES.start(), *SIZES.end())
 }
 
 /// Does `s` behave by itself anywhere in its level: an ordinary enemy or a bystander? Not
@@ -155,7 +243,7 @@ pub fn face_degrees(face: u8) -> f32 {
 
 impl SpawnEdit {
     fn is_empty(&self) -> bool {
-        self.pos.is_none() && self.facing.is_none() && self.creature.is_none() && !self.remove
+        self.pos.is_none() && self.facing.is_none() && self.creature.is_none() && self.size.is_none() && !self.remove
     }
 }
 
@@ -180,6 +268,7 @@ impl Scene {
 
     pub fn is_empty(&self) -> bool {
         self.spawns.iter().all(SpawnEdit::is_empty) && self.pickups.iter().all(PickupEdit::is_empty) && self.creatures.is_empty() && self.new_pickups.is_empty()
+            && self.pieces.iter().all(PieceEdit::is_empty) && self.new_pieces.is_empty()
     }
 
     /// Drops empty edits and merges duplicates (later fields win), sorted by index.
@@ -191,6 +280,7 @@ impl Scene {
                     s.pos = e.pos.or(s.pos);
                     s.facing = e.facing.or(s.facing);
                     s.creature = e.creature.or(s.creature.take());
+                    s.size = e.size.or(s.size);
                     s.remove |= e.remove;
                 }
                 None => spawns.push(e),
@@ -213,6 +303,16 @@ impl Scene {
         pickups.retain(|p| !p.is_empty());
         pickups.sort_by_key(|p| p.index);
         self.pickups = pickups;
+        let mut pieces: Vec<PieceEdit> = Vec::new();
+        for e in self.pieces.drain(..) {
+            match pieces.iter_mut().find(|p| p.index == e.index) {
+                Some(p) => p.merge(e),
+                None => pieces.push(e),
+            }
+        }
+        pieces.retain(|p| !p.is_empty());
+        pieces.sort_by_key(|p| p.index);
+        self.pieces = pieces;
     }
 
     /// The edit for original spawn `index`, made if missing.
@@ -237,6 +337,18 @@ impl Scene {
             }
         };
         &mut self.pickups[i]
+    }
+
+    /// The edit for original piece `index`, made if missing.
+    pub fn piece_mut(&mut self, index: usize) -> &mut PieceEdit {
+        let i = match self.pieces.iter().position(|p| p.index == index) {
+            Some(i) => i,
+            None => {
+                self.pieces.push(PieceEdit { index, ..Default::default() });
+                self.pieces.len() - 1
+            }
+        };
+        &mut self.pieces[i]
     }
 
     /// Applies the spawn edits and added creatures to `spawns`. `type_id` maps a creature name to
@@ -271,6 +383,9 @@ impl Scene {
             if let Some(f) = e.facing {
                 s.params[2] = face_byte(f);
             }
+            if let Some(v) = e.size {
+                s.size = fit(v);
+            }
             if e.remove {
                 s.creature = 0;
             }
@@ -289,7 +404,7 @@ impl Scene {
                         warnings.push(format!("added creature: no {} to copy settings from", c.creature));
                     }
                     params[2] = face_byte(c.facing);
-                    spawns.push(Spawn { pos: c.pos, creature: id, params });
+                    spawns.push(Spawn { pos: c.pos, creature: id, params, size: c.size.map_or(1.0, fit) });
                 }
                 None => warnings.push(format!("added creature: no creature {} in this level", c.creature)),
             }
@@ -471,7 +586,7 @@ mod tests {
     use super::*;
 
     fn spawn(creature: u8, x: i32) -> Spawn {
-        Spawn { pos: [x, 0, 0], creature, params: [7; 19] }
+        Spawn { pos: [x, 0, 0], creature, params: [7; 19], size: 1.0 }
     }
 
     fn ids(name: &str) -> Option<u8> {
@@ -485,12 +600,14 @@ mod tests {
     fn sample() -> Scene {
         Scene {
             spawns: vec![
-                SpawnEdit { index: 2, pos: Some([5, 6, 7]), facing: Some(90.0), creature: Some("REX".into()), remove: false },
+                SpawnEdit { index: 2, pos: Some([5, 6, 7]), facing: Some(90.0), creature: Some("REX".into()), size: Some(2.0), remove: false },
                 SpawnEdit { index: 0, remove: true, ..Default::default() },
             ],
             pickups: vec![PickupEdit { index: 1, pos: Some([1, 2, 3]), id: Some(0x31), remove: false }, PickupEdit { index: 0, remove: true, ..Default::default() }],
             creatures: vec![NewCreature { creature: "ZURG3".into(), pos: [100, -20, 300], facing: 180.0, ..Default::default() }],
             new_pickups: vec![PickupPoint { pos: [7, 8, 9], id: 16 }],
+            pieces: vec![PieceEdit { index: 4, pos: Some([1.5, 2.0, 3.0]), turn: Some(90.0), size: Some([2.0, 1.0, 1.0]), solid: Some(true), remove: false }],
+            new_pieces: vec![NewPiece { copy: 4, pos: [0.5, 0.0, 0.0], turn: 0.0, size: [1.0; 3], solid: false }],
         }
     }
 
@@ -520,7 +637,7 @@ mod tests {
         let mut spawns = vec![spawn(4, 0), spawn(4, 10), spawn(4, 20)];
         spawns[1].params[3] = 1;
         let mut original = spawns.clone();
-        original[0] = Spawn { pos: [0; 3], creature: 9, params: [5; 19] };
+        original[0] = Spawn { pos: [0; 3], creature: 9, params: [5; 19], size: 1.0 };
         let warnings = sample().apply_spawns(&mut spawns, &original, &Guests::default(), ids);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(spawns.len(), 4);
@@ -553,7 +670,7 @@ mod tests {
             [p[5], p[6]] = flags.to_le_bytes();
             p
         };
-        let s = |creature, p| Spawn { pos: [0; 3], creature, params: p };
+        let s = |creature, p| Spawn { pos: [0; 3], creature, params: p, size: 1.0 };
         let friend = s(4, params(0x66, 0x80, 0));
         let boss = s(4, params(29, 0x180, 7));
         let enemy = s(4, params(4, 0x180, 7));

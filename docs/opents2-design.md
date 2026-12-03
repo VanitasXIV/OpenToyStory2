@@ -158,6 +158,7 @@ index = 17                      # index in level.raw's spawn list
 pos = [13000, 0, 1000]          # level units
 facing = 90.0                   # degrees (stored in 256 steps)
 type = "REX"                    # a creature name from this level's .ngn
+size = 2.0                      # against its normal size (added creatures too)
 [[spawn]]
 index = 3
 remove = true                   # becomes an empty slot; indices never shift
@@ -175,9 +176,18 @@ from = 4                        # optional: the level it comes from, if not this
 [[new_pickup]]                  # an added pickup
 id = 16
 pos = [12852, 0, 959]
+[[piece]]                       # an original level piece, changed
+index = 12                      # instance in the .ngn's first layer
+pos = [100.0, 0.0, 200.0]       # the middle of its base
+turn = 90.0
+size = [2.0, 1.0, 1.0]
+solid = true                    # collides where it now is
+[[new_piece]]                   # an added piece
+copy = 12                       # the original piece it copies; the rest as [[piece]]
+pos = [100.0, 0.0, 200.0]
 ```
 
-Implemented in `src/scenefile.rs` (Dec 2026, milestones 2 and 3). This replaced the first sketch's
+Implemented in `src/scenefile.rs` (Dec 2026, milestones 2, 3 and 5). This replaced the first sketch's
 separate `[[move]]` / `[[remove]]` tables with one entry per object. Paths (`level.dat` lists)
 aren't editable yet. The engine applies these after loading the level's original lists, so they
 survive game updates and combine with other mods in load order.

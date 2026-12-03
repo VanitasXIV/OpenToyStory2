@@ -299,7 +299,7 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 - Display settings: the options' graphics page has two extra rows, windowed or fullscreen and the resolution (window sizes up to the monitor's, 8K included; in fullscreen the monitor's own modes, or native for borderless). F11 / Alt+Enter toggle borderless fullscreen at any time, `--fullscreen` starts in it, and the choice is kept in `display.txt` beside the saves.
 - Saves go to `%APPDATA%\ts2-rust` instead of beside the game, which is usually read-only. They use the original's `Toy2NN.sav` format, so saves copy between the two.
 - Mods (opt-in, `--mod <dir>` or the launcher): `[play_as]` draws the player as another creature with Buzz's moves retargeted (Woody, with a revolver; Zurg's spring robot and the Tin Man as bouncing players); `[first_person]` turns first person into a shooter; `[skate]` puts Buzz on level 7's skateboard, drawn from clips the mod supplies. The default game is unchanged. See [mods/README.md](../mods/README.md).
-- Mods can also carry level editor output: `scenes/levelNN.toml` (spawns and pickups added, moved, retyped or removed; spawns turned) and `textures/levelNN/<name>.png` (a level texture replaced). Both apply only with the mod enabled; see `src/scenefile.rs`.
+- Mods can also carry level editor output: `scenes/levelNN.toml` (spawns, pickups and level pieces added, moved or removed; spawns and pickups retyped; spawns and pieces turned and resized) and `textures/levelNN/<name>.png` (a level texture replaced). Both apply only with the mod enabled; see `src/scenefile.rs`.
 
 ## Roadmap
 
@@ -332,5 +332,12 @@ The owner chose (Dec 2026) to make the editor a section of the launcher rather t
   - Only added creatures can be one; an original spawn can't be retyped to one.
   - Checks: a game-data test lends every type to all 15 levels (alive, drawn, right samples); an editor test adds, copies, retypes, undoes, saves and reopens. Thirteen types seen in Level 1 (editor and game); in Level 2 a buzzard from Level 11 chased Buzz, was shot and dropped its coin.
   - Not verified: the sounds by ear, the palette by hand, and boats (ZBOAT) and the mouse away from the water and walls they come from.
-- Moving level pieces waits for the reshaping study (milestone 5), because collision comes from `TERRAIN.ALL`, not the render mesh.
+- **Milestone 5, terrain, stages 1 and 2 (resize creatures, level pieces): built and tested, waiting for the owner to try them.**
+  - Finding: collision (`TERRAIN.ALL`) can't be split up by visible piece. Measured on all 15 levels: in 13 of them only 47–88% of its area lies within 32 units of a visible surface. Most floors match, but ceilings and many walls are simple invisible surfaces, and few collision objects belong to one piece.
+  - Creatures have a Size (25–500%): model, hit shapes and shadow (`Creature::size`). Where their shots start and how far they reach to attack don't change.
+  - Level pieces can be duplicated (Ctrl+D puts the copy against the original's longer side, so floors and walls carry on), moved, turned, resized and deleted, and made solid or not. The rules are in `src/pieces.rs`. A piece put somewhere new collides by its own triangles, from both sides. The level's own collision stays where an original piece was; the panel says so when it has any. Special objects can't be edited: scripts use them.
+  - A changed piece also goes into the low-detail set, drawn far away, and its old low-detail twin is hidden. Where that set merges several pieces into one, a moved or deleted piece still shows from afar.
+  - Checks: game-data tests on all 15 levels (pieces put where they already are keep their bounds; copied floors hold), editor tests (copy, resize, move, delete, undo, save, reopen; the panel's buttons clicked). In `ts2-viewer`, Level 2: Buzz stood on a raised copied floor, a copied fence stopped him, he walked off the edge; robots at 50%, 100% and 200%.
+  - Not verified: the tab by hand, fighting resized creatures, bosses resized, copies in Level 4's rooms.
+- **Stage 3, a reshape box: not started, waiting for the owner's decision.** One stretch or shift applied to everything inside a box: both mesh sets, collision, boundary walls, spawns, pickups and the `level.dat` points (ledges, poles, zip lines, hooks). Try one box in one level first. Movers, special objects and positions written into level scripts would stay where they are.
 4. **Other platforms:** Linux and macOS packages; the engine's default game path must stop assuming `C:\`.

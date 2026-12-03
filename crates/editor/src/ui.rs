@@ -2,7 +2,7 @@
 //!
 //! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a
 //! left click selects what is under the cursor and Escape clears the selection. Delete removes
-//! the selected creature or pickup and Ctrl+D duplicates it; Ctrl+Z / Ctrl+Y undo and redo;
+//! the selection and Ctrl+D duplicates it; Ctrl+Z / Ctrl+Y undo and redo;
 //! Ctrl+S saves. The palette adds creatures and pickups: pick one, then click the floor.
 
 use std::path::{Path, PathBuf};
@@ -43,11 +43,12 @@ impl Open {
         }
     }
 
-    /// Deletes the selection, if it's a creature or pickup that can be.
+    /// Deletes the selection, if it can be.
     fn delete(&mut self) {
         match self.selected.map(|h| h.target) {
             Some(Target::Spawn(i)) => self.level.remove_spawn(i),
             Some(Target::Pickup(i)) if self.level.pickups.get(i).is_some_and(|p| p.editable()) => self.level.remove_pickup(i),
+            Some(Target::Instance { index, .. }) if self.level.piece(index).is_some() => self.level.remove_piece(index),
             _ => return,
         }
         // The next added one takes its index: don't select that.
@@ -416,6 +417,17 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
                 }
             });
             ui.horizontal(|ui| {
+                ui.label("Size");
+                let mut size = s.size;
+                let (changed, done) = percent(ui, &mut size, "", ts2::scenefile::SIZES);
+                if changed {
+                    lvl.set_spawn_size(i, size, Some(format!("spawn {i} size")));
+                }
+                if done {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
                 ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
                 duplicate_and_delete(ui, open, hit.target);
                 if i < open.level.original_spawns() && open.level.spawn_edited(i) && ui.button("Reset").on_hover_text("Undo every change to this spawn").clicked() {
@@ -465,10 +477,12 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
                 }
             });
         }
-        Target::Instance { .. } => {
+        Target::Instance { index, .. } => {
+            piece_controls(ui, open, hit.target, index);
+            let lvl = &mut open.level;
             let Some(t) = hit.texture else { return };
             let name = lvl.texture_name(t);
-            ui.label(egui::RichText::new("Edit").strong());
+            ui.label(egui::RichText::new("Texture").strong());
             ui.weak(format!("Replacing {name} changes every surface that uses it."));
             ui.horizontal(|ui| {
                 if ui.button("Replace texture…").clicked()
@@ -485,9 +499,93 @@ fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
                     lvl.revert_texture(&name);
                 }
             });
-            ui.weak("Moving level pieces comes later: their collision is separate data.");
         }
     }
+}
+
+/// A size as a percentage: (changed, finished changing).
+fn percent(ui: &mut egui::Ui, size: &mut f32, prefix: &str, range: std::ops::RangeInclusive<f32>) -> (bool, bool) {
+    let mut v = (*size * 100.0).round();
+    let r = ui.add(egui::DragValue::new(&mut v).speed(1.0).range(range.start() * 100.0..=range.end() * 100.0).prefix(prefix).suffix("%"));
+    if r.changed() {
+        *size = v / 100.0;
+    }
+    (r.changed(), r.drag_stopped() || r.lost_focus())
+}
+
+fn piece_controls(ui: &mut egui::Ui, open: &mut Open, target: Target, i: usize) {
+    let lvl = &mut open.level;
+    let Some(now) = lvl.piece(i) else {
+        ui.weak("The level's scripts move or use this one; it can't be edited.");
+        return;
+    };
+    let (mut at, mut solid) = (now, lvl.piece_solid(i));
+    let was_solid = solid;
+    let original = i < lvl.original_pieces();
+    let (mut changed, mut done) = (None, false);
+    ui.label(egui::RichText::new("Edit").strong());
+    ui.horizontal(|ui| {
+        ui.label("Position");
+        for (k, label) in ["x ", "y ", "z "].iter().enumerate() {
+            let r = ui.add(egui::DragValue::new(&mut at.pos[k]).speed(4.0).max_decimals(1).prefix(*label));
+            if r.changed() {
+                at.pos[k] = (at.pos[k] * 2.0).round() / 2.0;
+                changed = Some("pos");
+            }
+            done |= r.drag_stopped() || r.lost_focus();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Turn");
+        let r = ui.add(egui::DragValue::new(&mut at.turn).speed(1.0).range(0.0..=359.0).max_decimals(1).suffix("°"));
+        if r.changed() {
+            changed = Some("turn");
+        }
+        done |= r.drag_stopped() || r.lost_focus();
+        if ui.button("+90°").clicked() {
+            at.turn = (at.turn + 90.0) % 360.0;
+            changed = Some("turn");
+            done = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        for (k, label) in ["x ", "y ", "z "].iter().enumerate() {
+            let (c, d) = percent(ui, &mut at.size[k], label, ts2::pieces::SIZES);
+            if c {
+                changed = Some("size");
+            }
+            done |= d;
+        }
+        let mut all = at.size[0];
+        let (c, d) = percent(ui, &mut all, "all ", ts2::pieces::SIZES);
+        if c {
+            let by = all / at.size[0];
+            at.size = at.size.map(|s| (s * by).clamp(*ts2::pieces::SIZES.start(), *ts2::pieces::SIZES.end()));
+            changed = Some("size");
+        }
+        done |= d;
+    });
+    if lvl.piece_edited(i) {
+        ui.checkbox(&mut solid, "Solid").on_hover_text("Buzz and creatures bump into it and can stand on it");
+    }
+    if changed.is_some() || solid != was_solid {
+        lvl.set_piece(i, at, solid, changed.map(|what| format!("piece {i} {what}")));
+    }
+    if done {
+        lvl.end_edit();
+    }
+    if original && lvl.piece_collides(i) {
+        ui.weak("The level's own collision stays where this piece was: moved or deleted, it leaves something invisible to bump into or stand on. Copies don't.");
+    }
+    ui.horizontal(|ui| {
+        ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
+        duplicate_and_delete(ui, open, target);
+        if original && open.level.piece_edited(i) && ui.button("Reset").on_hover_text("Undo every change to this piece").clicked() {
+            open.level.reset_piece(i);
+        }
+    });
+    ui.add_space(6.0);
 }
 
 fn duplicate_and_delete(ui: &mut egui::Ui, open: &mut Open, target: Target) {
@@ -504,7 +602,7 @@ fn duplicate_and_delete(ui: &mut egui::Ui, open: &mut Open, target: Target) {
 fn changes(ui: &mut egui::Ui, open: &mut Open) {
     let scene = open.level.doc.scene.clone();
     let textures: Vec<String> = open.level.doc.textures.keys().cloned().collect();
-    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + scene.new_pickups.len() + textures.len();
+    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + scene.new_pickups.len() + scene.pieces.len() + scene.new_pieces.len() + textures.len();
     egui::CollapsingHeader::new(format!("Changes ({n})")).default_open(true).show(ui, |ui| {
         if n == 0 {
             ui.weak("None yet.");
@@ -522,6 +620,9 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
             }
             if s.facing.is_some() {
                 what.push("turned".into());
+            }
+            if s.size.is_some() {
+                what.push("resized".into());
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Revert").clicked() {
@@ -554,10 +655,24 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
                 }
             });
         }
+        for p in &scene.pieces {
+            let what: Vec<_> = [(p.remove, "deleted"), (p.pos.is_some(), "moved"), (p.turn.is_some(), "turned"), (p.size.is_some(), "resized")].iter().filter(|w| w.0).map(|w| w.1).collect();
+            ui.horizontal(|ui| {
+                if ui.small_button("Revert").clicked() {
+                    open.level.reset_piece(p.index);
+                }
+                let r = ui.link(format!("Piece {}: {}", p.index, what.join(", ")));
+                if r.clicked() && !p.remove {
+                    open.select(Target::Instance { layer: 0, index: p.index });
+                }
+            });
+        }
         // Added things: Delete takes them away again.
         let first = open.level.original_spawns();
         let mut added: Vec<Target> = (first..open.level.spawns.len()).map(Target::Spawn).collect();
         added.extend(open.level.pickups.iter().filter(|p| p.added.is_some()).map(|p| Target::Pickup(p.index)));
+        let first = open.level.original_pieces();
+        added.extend((0..scene.new_pieces.len()).map(|k| Target::Instance { layer: 0, index: first + k }));
         for t in added {
             ui.horizontal(|ui| {
                 let delete = ui.small_button("Delete").clicked();
@@ -639,7 +754,12 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
                     match target {
                         Target::Spawn(i) => open.level.set_spawn_pos(i, p, None),
                         Target::Pickup(i) => open.level.set_pickup_pos(i, p, None),
-                        Target::Instance { .. } => {}
+                        Target::Instance { index, .. } => {
+                            if let Some(at) = open.level.piece(index) {
+                                let solid = open.level.piece_solid(index);
+                                open.level.set_piece(index, ts2::pieces::Placing { pos: p.map(|v| v as f32), ..at }, solid, None);
+                            }
+                        }
                     }
                 }
                 open.placing = false;
@@ -679,5 +799,66 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     }
     if moving || response.dragged() {
         ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws the side panel, after `events`; the middle of each text drawn.
+    fn panel(ctx: &egui::Context, open: &mut Open, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 3000.0));
+        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| inspector(ui, open));
+        });
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+        found
+    }
+
+    fn click(ctx: &egui::Context, open: &mut Open, label: &str) {
+        // The first frame measures the rows.
+        panel(ctx, open, Vec::new());
+        let pos = panel(ctx, open, Vec::new()).into_iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label}")).1;
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        panel(ctx, open, vec![egui::Event::PointerMoved(pos)]);
+        panel(ctx, open, vec![button(true)]);
+        panel(ctx, open, vec![button(false)]);
+    }
+
+    /// With the user's game: a piece is copied, turned, made unsolid and deleted with the mouse.
+    #[test]
+    fn piece_controls_work() {
+        let Some(game) = std::env::var_os("TS2_GAME_DIR").map(PathBuf::from) else {
+            eprintln!("skipped: TS2_GAME_DIR not set");
+            return;
+        };
+        let level = EditorLevel::load(&game, 14, None).unwrap();
+        let cam = start_camera(&level);
+        let mut open = Open { level, renderer: None, texture: None, cam, selected: None, placing: false, adding: None };
+        let ctx = egui::Context::default();
+        let i = (0..open.level.original_pieces()).find(|&i| open.level.piece(i).is_some() && open.level.piece_collides(i)).unwrap();
+        open.select(Target::Instance { layer: 0, index: i });
+        click(&ctx, &mut open, "Duplicate");
+        let copy = open.level.original_pieces();
+        assert_eq!(open.selected.map(|h| h.target), Some(Target::Instance { layer: 0, index: copy }));
+        click(&ctx, &mut open, "+90°");
+        assert_eq!(open.level.piece(copy).unwrap().turn, 90.0);
+        assert!(open.level.piece_solid(copy));
+        click(&ctx, &mut open, "Solid");
+        assert!(!open.level.piece_solid(copy));
+        let t = std::time::Instant::now();
+        click(&ctx, &mut open, "+90°");
+        println!("an edit and four panels: {:?}", t.elapsed());
+        click(&ctx, &mut open, "Delete");
+        assert!(open.level.doc.scene.is_empty() && open.selected.is_none());
     }
 }
