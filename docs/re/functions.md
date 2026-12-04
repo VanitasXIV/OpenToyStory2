@@ -43,7 +43,7 @@ tlibs<name>.dll` handed to the system player (0x4CE5F0): 0 dlogo, 1 tt, 2 acti, 
 `GameFrame` calls, in order, with what we know:
 | Address | Name | Notes |
 |---|---|---|
-| 0x49EBA0 | `ReadGamePad` ~ | Small; touches the in-game pad `0x52AD88` and the menu pad `0x88279C` |
+| 0x49EBA0 | `ReadGamePad` ✔ | In-game pad 0x52AD88 = menu pad 0x88279C & 0xFFF, plus fire, jump and spin through the button layout table 0x503860 |
 | 0x402A10 | ? | |
 | 0x436220 | `UpdateCreatures` ~ | Dispatches to the 0x434xxx/0x435xxx per-enemy helpers; sets animation slots |
 | 0x405860 | `UpdatePlayer` ~ | Calls 0x4038E0 and 0x4045E0 (pad-driven movement) |
@@ -313,7 +313,7 @@ Buzz's sounds: 0x19 jump (voice, BUZJMP1), 0x10 double jump (BUZWING), 0x12 skid
 | 0x4A3C80 | `PlayHeldSound` ~ | Owned, not looping, no timeout |
 | 0x47E5B0 | `LoadSoundEffect(name, slot, …)` ✔ | One buffer from the WAV, five more by DuplicateSoundBuffer; frequency kept per slot (0x726234); tag 0x725294 = 1 |
 | 0x414AF0 | `ReadInput` ✔ | Keyboard (DirectInput 256-byte state): key table 0x529B10 {key, pad bit}; direction keys also set axes ±0x8000 (0x731CD8/C). A joystick sets 0x830C34 = 1 (analog path) |
-| 0x433F40 | `StickHeading(pad)` ✔ | Angle from the camera (0x52F3AC/B4) to Buzz plus: digital, table 0x4F5AC8[(pad >> 4) & 15] (up 0, up+right 0x200, right 0x400, …; up+down = 0, left+right = 0); analog, the axes' angle through the curve 0x4F5AB4 (8 segments). Writes the target facing 0x52F348; returns the magnitude (0x4000 digital) |
+| 0x433F40 | `StickHeading(pad)` ✔ | Angle from the camera (0x52F3AC/B4) to Buzz plus: digital, table 0x4F5AC8[(pad >> 4) & 15] (up 0, up+right 0x200, right 0x400, …; up+down = 0, left+right = 0); analog, the axes' angle through the table 0x4F5AB4 (8 segments, a straight line in this exe), each axis under 0x1800 taken as 0. Writes the target facing 0x52F348; returns the magnitude (0x4000 digital; half the stick's length, up to 0x4000, analog) |
 | 0x4346C0 (tail) | push release ✔ | While pushing (0x53C648), a target more than 90° from the push angle 0x53C624 lets go; otherwise facing = push angle. The skid on a sharp turn needs 0x53C828 & 0xFF481 = 1 (not while the laser is up) |
 | 0x4B8DD0 | `QueueScreenSprite` ✔ | Mode 0xC40 sprites go to the front of the list 0x884AC0 (drawn last-queued first: meter bars over their frames); additive/subtractive ones to the back |
 | 0x4B9100 | `QueueQuad(corners[4], uv0, uv1, …)` ✔ | Corner UVs (u0, v1), (u0, v0), (u1, v1), (u1, v0): for ribbons u runs along the beam (0x44E1A0 walks from the back end, first segment cell 2) |

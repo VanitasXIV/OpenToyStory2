@@ -64,6 +64,23 @@ Your settings and mods are kept in `%APPDATA%\OpenToyStory2` and your saves in `
 | V | Switch between the original camera and a free camera |
 | F11 or Alt+Enter | Fullscreen on or off; the resolution and display mode are also under Options, Configure GFX |
 
+### Controller:
+
+| Xbox | PlayStation | What it does |
+|---|---|---|
+| Left stick or d-pad | Left stick or d-pad | Move; choose in menus |
+| A | Cross | Jump; press again in the air to double jump. Selects in menus |
+| B | Circle | Spin attack (hold to charge it up); in the air, stomp. Goes back in menus |
+| X | Square | Fire the wrist laser (hold to charge) |
+| LB | L1 | First person: look around with either stick |
+| RB | R1 | Lock on to a target in first person |
+| LT and RT | L2 and R2 | Turn Buzz on the spot, or the camera in passive camera mode |
+| Y | Triangle | Put the passive camera back behind Buzz |
+| Right stick | Right stick | Turn the camera in passive camera mode (pause menu, Camera Mode) |
+| Menu | Options | Pause menu |
+
+You can change the buttons, and the keyboard keys, under Options, Configure Controller.
+
 ## Mods:
 
 Mods come with the launcher. Open the **Mods** tab, tick the ones you want and press **Play Full Game Modded**. You can also try them on a single level with the **Level Tester**.

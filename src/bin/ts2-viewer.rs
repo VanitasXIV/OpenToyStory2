@@ -38,6 +38,8 @@ use winit::window::{Window, WindowId};
 
 #[path = "ts2-viewer/capture.rs"]
 mod capture;
+#[path = "ts2-viewer/gamepad.rs"]
+mod gamepad;
 
 /// Game units per metre-ish; matches the OBJ exports.
 const WORLD_SCALE: f32 = 1.0 / 256.0;
@@ -622,6 +624,22 @@ fn apply_display(w: &Window, d: Display) {
     }
 }
 
+fn pad_path() -> std::path::PathBuf {
+    ts2::save::dir().join("controller.txt")
+}
+
+/// The saved controller buttons, and whether the camera mode is active.
+fn load_pad() -> (gamepad::Buttons, bool) {
+    gamepad::read_settings(&fs::read_to_string(pad_path()).unwrap_or_default())
+}
+
+fn save_pad(b: &gamepad::Buttons, active_camera: bool) {
+    let _ = fs::create_dir_all(ts2::save::dir());
+    if let Err(e) = fs::write(pad_path(), gamepad::settings_text(b, active_camera)) {
+        eprintln!("controller settings not saved: {e}");
+    }
+}
+
 fn controls_path() -> std::path::PathBuf {
     ts2::save::dir().join("controls.txt")
 }
@@ -937,6 +955,14 @@ struct Viewer {
     abilities_shown: u8,
     use_orig_cam: bool,
     keys: std::collections::HashSet<KeyCode>,
+    /// The controller, and those plugged in (none in `--shot`, which simulates one).
+    pad: gamepad::Pad,
+    controllers: Option<gamepad::Controllers>,
+    /// What the input recording last had of the controller, and `--shot`'s simulated one.
+    pad_logged: gamepad::State,
+    shot_pad: gamepad::State,
+    /// The player's buttons (`controller.txt`).
+    pad_buttons: gamepad::Buttons,
     looking: bool,
     /// The cursor is hidden and held in the window (while playing as Buzz).
     cursor_held: bool,
@@ -1951,6 +1977,24 @@ impl Viewer {
         self.keys.contains(&k)
     }
 
+    fn key_names(&self) -> Vec<String> {
+        self.controls.keys.iter().map(|k| k.map_or(String::new(), key_label)).collect()
+    }
+
+    /// The controller page's names and hints, as the bindings are now.
+    fn show_controls(&mut self) {
+        if self.front.as_ref().is_none_or(|f| f.state.screen != ts2::frontend::Screen::Options) {
+            return;
+        }
+        let sony = self.controllers.as_ref().is_some_and(gamepad::Controllers::sony);
+        let keys = self.key_names();
+        let pad = self.pad_buttons.keys.iter().map(|b| b.map_or(String::new(), |b| gamepad::label(b, sony).to_string())).collect();
+        let hints = self.pad.in_use.then(|| [gamepad::bit::CROSS, gamepad::bit::START, gamepad::bit::CIRCLE].map(|b| gamepad::label(b, sony)));
+        if let Some(f) = self.front.as_mut() {
+            (f.state.key_names, f.state.pad_names, f.state.pad_hints) = (keys, pad, hints);
+        }
+    }
+
     /// The controller page waiting for a key (0x49C420): takes `raw`, true if it did.
     fn capture_key(&mut self, raw: KeyCode) -> bool {
         let Some(row) = self.front.as_ref().and_then(|f| f.state.capturing()) else { return false };
@@ -1964,7 +2008,7 @@ impl Viewer {
             return true;
         }
         self.controls.bind(row, raw);
-        let names = self.controls.keys.iter().map(|k| k.map_or(String::new(), key_label)).collect();
+        let names = self.key_names();
         if let Some(f) = self.front.as_mut() {
             f.state.capture_done(names);
         }
@@ -1984,7 +2028,7 @@ impl Viewer {
             (&[KeyCode::Backspace], Pad::CANCEL),
             (&[KeyCode::Escape, KeyCode::F2], Pad::START),
         ];
-        let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k))).fold(0, |a, (_, b)| a | b));
+        let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k) || self.pad.holds(*k))).fold(0, |a, (_, b)| a | b));
         self.pause_acc += dt;
         let mut out = Vec::new();
         while self.pause_acc >= 1.0 / 60.0 {
@@ -2019,7 +2063,10 @@ impl Viewer {
                     }
                     return;
                 }
-                Out::Camera(active) => self.active_camera = active,
+                Out::Camera(active) => {
+                    self.active_camera = active;
+                    save_pad(&self.pad_buttons, active);
+                }
                 Out::Volumes { music, sfx } => {
                     self.volumes = (music, sfx);
                     self.apply_volumes();
@@ -2044,10 +2091,75 @@ impl Viewer {
         }
     }
 
+    /// What the controller's buttons mean now.
+    fn pad_context(&self) -> gamepad::Context {
+        use gamepad::Context::*;
+        match self.player.as_ref() {
+            _ if self.demo.is_some() => Demo,
+            _ if self.movie.is_some() => Menu,
+            _ if self.pause.is_some() => Pause,
+            None => Menu,
+            Some(p) if p.first_person == 4 && p.fp_move => Shooter,
+            Some(_) => Level,
+        }
+    }
+
+    /// The controller's state, from the real one or a `--shot` script's.
+    fn read_pad(&mut self, state: gamepad::State) {
+        let (state, fresh) = self.pad.bindings(state, self.pad_context(), &self.pad_buttons);
+        // The options' controller page takes the next button; Start leaves the row as it was.
+        if let Some(f) = self.front.as_mut()
+            && let Some(row) = f.state.capturing()
+        {
+            let b = gamepad::bit::ALL.into_iter().find(|b| fresh & b & !gamepad::bit::DIRECTIONS != 0);
+            if let Some(b) = b {
+                if gamepad::bind(&mut self.pad_buttons, row, b) {
+                    let names = std::mem::take(&mut f.state.key_names);
+                    f.state.capture_done(names);
+                } else {
+                    f.state.capture_cancelled();
+                }
+            }
+            self.pad.update(state, gamepad::Context::Menu);
+            self.pad.drop_held();
+            return;
+        }
+        self.set_pad(state);
+    }
+
+    /// The same after the player's bindings, which is what recordings keep.
+    fn set_pad(&mut self, state: gamepad::State) {
+        let pressed = self.pad.update(state, self.pad_context());
+        self.log_pad();
+        self.pad_pressed(pressed);
+    }
+
+    /// The controller into the recording, if it has changed.
+    fn log_pad(&mut self) {
+        let now = self.pad.state();
+        if now != self.pad_logged {
+            self.pad_logged = now;
+            self.record(capture::Ev::Pad(now));
+        }
+    }
+
+    fn pad_pressed(&mut self, keys: Vec<KeyCode>) {
+        for k in keys {
+            // `fire_held` is the keyboard's and the mouse's.
+            let fire = self.fire_held;
+            if self.key(k) {
+                self.quit_app = true;
+            }
+            self.fire_held = fire;
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         if let Some(c) = self.game_cam.take() {
             self.cam = c;
         }
+        let pressed = self.pad.refresh(self.pad_context());
+        self.pad_pressed(pressed);
         if self.movie.is_some() || !self.movies.is_empty() {
             self.movie_update();
             return;
@@ -2118,6 +2230,9 @@ impl Viewer {
             self.player = None;
         }
         self.front_update(dt);
+        // The keyboard and the controller together.
+        let keys: std::collections::HashSet<KeyCode> = self.keys.iter().copied().chain(self.pad.held()).collect();
+        let sticks = self.pad.state();
         let fwd = self.cam.forward();
         let right = fwd.cross(Vec3::Y).normalize_or_zero();
         if let Some(player) = self.player.as_mut().filter(|_| self.pause.is_none()) {
@@ -2125,7 +2240,7 @@ impl Viewer {
             // the original reads a keyboard (0x414AF0 → 0x433F40).
             let dpad = [(KeyCode::KeyW, game::pad::UP), (KeyCode::KeyS, game::pad::DOWN), (KeyCode::KeyA, game::pad::LEFT), (KeyCode::KeyD, game::pad::RIGHT)]
                 .iter()
-                .filter(|(k, _)| self.keys.contains(k))
+                .filter(|(k, _)| keys.contains(k))
                 .fold(0, |acc, (_, b)| acc | b);
             // 0x52F3AC is the camera's ideal orbit position (+0xC), so the reference is its
             // orbit yaw; the free camera uses its own position.
@@ -2138,9 +2253,12 @@ impl Viewer {
                     ts2::boxes::angle12(player.pos.x - cam_g.x, player.pos.z - cam_g.z)
                 }
             };
-            let move_xz = game::dpad_heading(dpad, to_buzz).map_or([0.0; 2], |a| {
+            // A stick past its dead zone wins over the keys, as there.
+            let heading = game::stick_heading(sticks.left, to_buzz).or_else(|| game::dpad_heading(dpad, to_buzz).map(|a| (a, 0x4000)));
+            let move_xz = heading.map_or([0.0; 2], |(a, strength)| {
                 let r = a as f32 / 4096.0 * std::f32::consts::TAU;
-                [r.sin(), r.cos()]
+                let m = strength as f32 / 16384.0;
+                [r.sin() * m, r.cos() * m]
             });
             // In a conversation Buzz stands still; jump and Square go to the speech box.
             let talking = self.script.as_ref().is_some_and(|l| l.cutscene.is_some() || l.look.is_some());
@@ -2151,7 +2269,7 @@ impl Viewer {
                 // Space used on the speech box mustn't make Buzz jump when it closes.
                 self.jump_blocked = true;
             }
-            if !self.keys.contains(&KeyCode::Space) {
+            if !keys.contains(&KeyCode::Space) {
                 self.jump_blocked = false;
             }
             let move_xz = if talking { [0.0; 2] } else { move_xz };
@@ -2194,17 +2312,17 @@ impl Viewer {
             let input = game::Input {
                 move_xz,
                 jump: free && std::mem::take(&mut self.jump_pressed),
-                jump_held: free && self.keys.contains(&KeyCode::Space),
+                jump_held: free && keys.contains(&KeyCode::Space),
                 stomp: !talking && std::mem::take(&mut self.stomp_pressed),
-                stomp_held: !talking && self.keys.contains(&KeyCode::KeyE),
+                stomp_held: !talking && keys.contains(&KeyCode::KeyE),
                 // Deviation (mod): a play-as mod with `laser = false` has no firing, charging
                 // or first-person mode.
                 fire: !talking && std::mem::take(&mut self.fire_pressed) && !no_laser,
-                fire_held: !talking && self.fire_held && !no_laser,
+                fire_held: !talking && (self.fire_held || self.pad.holds(KeyCode::ControlLeft)) && !no_laser,
                 look: !talking && player.first_person == 0 && self.look_pressed && !no_look,
                 dpad: [(KeyCode::KeyW, game::pad::UP), (KeyCode::KeyS, game::pad::DOWN), (KeyCode::KeyA, game::pad::LEFT), (KeyCode::KeyD, game::pad::RIGHT)]
                     .iter()
-                    .filter(|(k, _)| self.keys.contains(k))
+                    .filter(|(k, _)| keys.contains(k))
                     .fold(0, |acc, (_, b)| acc | b),
             };
             // Boxes and the level script run inside each tick, just before Buzz moves (0x433700
@@ -2221,9 +2339,11 @@ impl Viewer {
             let (orig_cam, follow) = (&mut self.orig_cam, self.use_orig_cam);
             if let Some(c) = orig_cam.as_mut() {
                 c.passive = !self.active_camera;
+                // Deviation: the right stick swings the camera round him.
+                c.orbit = if game::stick_bits([sticks.right[0], 0]) == 0 { 0 } else { ts2::look::stick_share(sticks.right[0]) * sticks.right[0].signum() * ORBIT / 0x100 };
                 c.pad = [(KeyCode::KeyW, 0x10), (KeyCode::KeyS, 0x40), (KeyCode::KeyA, 0x80), (KeyCode::KeyD, 0x20), (KeyCode::Delete, 0x100), (KeyCode::PageDown, 0x200), (KeyCode::Backspace, 0x1000)]
                     .iter()
-                    .filter(|(k, _)| self.keys.contains(k))
+                    .filter(|(k, _)| keys.contains(k))
                     .fold(0, |a, (_, b)| a | b);
             }
             if let (Some(l), Some(c)) = (script.as_mut(), orig_cam.as_ref()) {
@@ -2269,12 +2389,18 @@ impl Viewer {
                 self.r1_pressed = false;
             }
             let was_fp = player.first_person != 0;
+            // First person: either stick aims, the right one alone where the left one walks. Up
+            // looks down on the left stick, as on the original's d-pad, and up on the right one
+            // (deviation), as with the mouse.
+            let aim = [[sticks.right[0], -sticks.right[1]], if fp_move { [0; 2] } else { sticks.left }].into_iter().find(|s| game::stick_bits(*s) != 0);
+            let aim_bits = aim.map_or(0, game::stick_bits);
             if let Some(cr) = self.creatures.as_mut() {
                 for t in 0..ticks {
                     let pad = ts2::look::Pad {
                         // Deviation (mod): walking in first person, the keys move him; the mouse looks.
-                        dpad: if fp_move { 0 } else { input.dpad },
-                        r1: self.keys.contains(&KeyCode::KeyX),
+                        dpad: if fp_move { aim_bits } else { input.dpad | aim_bits },
+                        stick: aim,
+                        r1: keys.contains(&KeyCode::KeyX),
                         r1_pressed: r1_pressed && t == 0,
                         l1_pressed: leaving_l1 && t == 0,
                         mouse: if t == 0 {
@@ -3724,6 +3850,9 @@ impl Viewer {
         self.creature_idx = ci;
         self.anim_preview = None;
         self.ticks_run = 0;
+        // Whatever the controller is holding has to be pressed again: a recording starts clean.
+        self.pad.drop_held();
+        self.pad_logged = gamepad::State::default();
         let camera = if self.active_camera { "active" } else { "passive" };
         if let Some(r) = self.recorder.as_mut().filter(|r| !r.on && !r.done) {
             r.on = true;
@@ -3869,6 +3998,7 @@ impl ApplicationHandler for Viewer {
             apply_display(&window, d);
         }
         self.attach(Some(window));
+        self.controllers = gamepad::Controllers::open();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -4035,6 +4165,7 @@ impl Viewer {
                     self.fire_pressed |= self.fire_held;
                 }
                 capture::Ev::Rmb(b) => self.looking = b,
+                capture::Ev::Pad(p) => self.set_pad(p),
                 capture::Ev::Move(dx, dy) => self.device_event_inner(DeviceEvent::MouseMotion { delta: (dx, dy) }),
             }
         }
@@ -4042,6 +4173,7 @@ impl Viewer {
             self.keys.clear();
             self.fire_held = false;
             self.looking = false;
+            self.set_pad(gamepad::State::default());
             println!("replay finished at tick {end}");
             if let Some(p) = self.player.as_ref() {
                 println!("buzz at {:.1?} facing {}", p.pos, p.facing);
@@ -4124,6 +4256,7 @@ impl Viewer {
             WindowEvent::ModifiersChanged(m) => self.alt_held = m.state().alt_key(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(raw) = event.physical_key {
+                    self.pad.in_use = false;
                     if self.tool_key(raw, event.state == ElementState::Pressed, event.repeat) {
                         return;
                     }
@@ -4168,6 +4301,8 @@ impl Viewer {
                 self.focused = focused;
                 self.cursor_held = false;
                 if !focused {
+                    self.pad.focus_lost();
+                    self.log_pad();
                     self.release_cursor();
                 }
             }
@@ -4179,6 +4314,11 @@ impl Viewer {
                 // came before it (a slow frame slows the game a little instead).
                 if self.recorder.as_ref().is_some_and(|r| r.on) {
                     dt = dt.min(1.0 / game::TICKS);
+                }
+                if let Some(state) = self.controllers.as_mut().map(gamepad::Controllers::read)
+                    && self.focused
+                {
+                    self.read_pad(state);
                 }
                 self.update(dt);
                 self.sync_cursor();
@@ -4314,6 +4454,14 @@ impl Viewer {
                     self.record(capture::Ev::Up(*k));
                     self.keys.remove(k);
                 }
+                ShotStep::Pad(b, down) => {
+                    self.shot_pad.buttons = if *down { self.shot_pad.buttons | b } else { self.shot_pad.buttons & !b };
+                    self.read_pad(self.shot_pad);
+                }
+                ShotStep::Stick(right, v) => {
+                    *(if *right { &mut self.shot_pad.right } else { &mut self.shot_pad.left }) = v.map(gamepad::axis);
+                    self.read_pad(self.shot_pad);
+                }
                 ShotStep::Fire(down) => {
                     self.record(capture::Ev::Lmb(*down));
                     self.fire_held = *down && self.player.is_some();
@@ -4378,6 +4526,9 @@ impl Viewer {
                     }
                 }
                 ShotStep::Report => {
+                    if let Some(f) = self.front.as_ref() {
+                        println!("screen {:?}{}", f.state.screen, if self.pause.is_some() { ", paused" } else { "" });
+                    }
                     if let Some(p) = self.player.as_ref() {
                         println!("buzz at {:.1?} facing {} health {} on floor {} surface {:?} prints {:x} flat particles {}", p.pos, p.facing, p.health, p.on_floor, p.surface, p.footprints, self.particles.slots.iter().filter(|q| q.life > 0 && q.flags & 0x10 != 0).count());
                     }
@@ -4574,7 +4725,10 @@ impl Viewer {
                 let (detail, gamma, animated_textures, controls) = (self.detail, self.gamma, self.animated_textures, self.controls.clone());
                 // So do the movies: a level's intro is asked for in the tick that starts loading it.
                 let (movie, movies, movie_skip) = (self.movie.take(), std::mem::take(&mut self.movies), self.movie_skip);
+                // And the controller, with whatever it is holding.
+                let pad = (std::mem::take(&mut self.pad), self.controllers.take(), self.pad_logged, self.shot_pad, self.pad_buttons.clone());
                 *self = next;
+                (self.pad, self.controllers, self.pad_logged, self.shot_pad, self.pad_buttons) = pad;
                 (self.movie, self.movies, self.movie_skip) = (movie, movies, movie_skip);
                 (self.volumes, self.lens_flare, self.active_camera, self.demo_file) = (volumes, lens_flare, active_camera, demo_file);
                 (self.detail, self.gamma, self.animated_textures, self.controls) = (detail, gamma, animated_textures, controls);
@@ -4602,6 +4756,7 @@ impl Viewer {
     /// The front end's ticks, sounds and music, scene changes and camera.
     fn front_update(&mut self, dt: f32) {
         use ts2::frontend::{Event, Pad, Screen};
+        self.show_controls();
         let Some(f) = self.front.as_mut() else { return };
         if matches!(f.state.screen, Screen::Play(_) | Screen::Demo(_)) {
             return;
@@ -4615,7 +4770,7 @@ impl Viewer {
             (&[KeyCode::Enter, KeyCode::NumpadEnter], Pad::ENTER),
             (&[KeyCode::Escape, KeyCode::Backspace], Pad::CANCEL),
         ];
-        let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k))).fold(0, |a, (_, b)| a | b));
+        let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k) || self.pad.holds(*k))).fold(0, |a, (_, b)| a | b));
         f.acc += dt;
         while f.acc >= 1.0 / 60.0 {
             f.acc -= 1.0 / 60.0;
@@ -4652,9 +4807,15 @@ impl Viewer {
                     }
                     pending_display = Some(d);
                 }
-                Event::ControlsReset => self.controls = load_controls(),
-                Event::ControlsSave => save_controls(&self.controls),
-                Event::ControlsDefault => self.controls.reset(),
+                Event::ControlsReset => (self.controls, self.pad_buttons) = (load_controls(), load_pad().0),
+                Event::ControlsSave => {
+                    save_controls(&self.controls);
+                    save_pad(&self.pad_buttons, self.active_camera);
+                }
+                Event::ControlsDefault => {
+                    self.controls.reset();
+                    self.pad_buttons.reset();
+                }
                 Event::Demo(level) => pending_demo = Some(level),
             }
         }
@@ -4852,6 +5013,11 @@ enum ShotStep {
     Release(KeyCode),
     /// `+Fire` / `-Fire`: the left mouse button (the laser) down or up.
     Fire(bool),
+    /// `+Pad:A` / `-Pad:A`: a simulated controller's button (A B X Y LB RB LT RT Start Up Down
+    /// Left Right).
+    Pad(u16, bool),
+    /// `stick:x,y` / `rstick:x,y`: its left or right stick (−1 to 1, right and up positive).
+    Stick(bool, [f32; 2]),
     Play,
     /// `results:before,now,coins,abilities`: the front end's results screen with these numbers.
     Results(ts2::frontend::LevelResult),
@@ -4973,6 +5139,10 @@ impl Shot {
                 if let [x, y, z, yaw, pitch] = v[..] {
                     shot.cam = Some(Camera { pos: Vec3::new(x, y, z), yaw, pitch });
                 }
+            } else if let Some(b) = w.strip_prefix("+Pad:").or(w.strip_prefix("-Pad:")).and_then(gamepad::named) {
+                shot.script.push(ShotStep::Pad(b, w.starts_with('+')));
+            } else if let Some(v) = w.strip_prefix("rstick:").or(w.strip_prefix("stick:")).map(nums).filter(|v| v.len() == 2) {
+                shot.script.push(ShotStep::Stick(w.starts_with('r'), [v[0], v[1]]));
             } else if w == "+Fire" || w == "-Fire" {
                 shot.script.push(ShotStep::Fire(w == "+Fire"));
             } else if let Some(k) = w.strip_prefix('+').and_then(key) {
@@ -4986,6 +5156,10 @@ impl Shot {
         Some(shot)
     }
 }
+
+/// How fast the right stick turns the camera, pushed all the way: 12-bit angle a tick (about
+/// 150° a second).
+const ORBIT: i32 = 0x1C;
 
 /// `rec:`: where `--shot` frames go.
 enum Rec {
@@ -5521,6 +5695,11 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         abilities_shown: u8::MAX,
         use_orig_cam: true,
         keys: Default::default(),
+        pad: Default::default(),
+        controllers: None,
+        pad_logged: Default::default(),
+        shot_pad: Default::default(),
+        pad_buttons: load_pad().0,
         looking: false,
         cursor_held: false,
         focused: true,
@@ -5579,7 +5758,8 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         pause_acc: 0.0,
         quit_app: false,
         volumes: (8, 8),
-        active_camera: true,
+        // A `--shot` always starts with the original's default.
+        active_camera: SILENT.load(std::sync::atomic::Ordering::Relaxed) || load_pad().1,
         detail: 2,
         gamma: 0,
         animated_textures: true,
@@ -5810,6 +5990,24 @@ mod scenery_tests {
 #[cfg(test)]
 mod front_tests {
     use super::*;
+
+    /// The controller and what it holds outlive a scene change (it once died after the title).
+    #[test]
+    fn the_controller_outlives_a_scene_change() {
+        let Some(game) = std::env::var_os("TS2_GAME_DIR").map(std::path::PathBuf::from) else { return };
+        SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        let exe = exe::Exe::parse(fs::read(game.join("toy2.exe")).unwrap()).unwrap();
+        let front = ts2::frontend::FrontEnd::new(ts2::frontend::Tables::read(&exe));
+        let path = ts2::campaign::scene_path(&game, ts2::campaign::FRONT);
+        let mut v = load(&path.to_string_lossy(), None).unwrap();
+        v.front = Some(Front { state: front, game, sprites: Vec::new(), scene: (ts2::campaign::FRONT, 0), acc: 0.0, track: None });
+        v.controllers = gamepad::Controllers::open();
+        assert!(v.controllers.is_some(), "the controller library starts");
+        v.set_pad(gamepad::State { left: [0, 0x8000], ..Default::default() });
+        v.switch_scene((ts2::campaign::HUB, 0));
+        assert!(v.controllers.is_some());
+        assert!(v.pad.holds(KeyCode::KeyW));
+    }
 
     /// The front end's scenes load, and every sprite their screens draw has its texture.
     #[test]

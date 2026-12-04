@@ -34,6 +34,8 @@ OpenToyStory2 is a clean-room reimplementation of the 1999 PC game *Toy Story 2:
 - **Levels 2–15** have been through nine rounds of playtest reports. Every report that could be reproduced has been fixed against the original's code, with a regression test. A full sign-off is still to come.
 - **OpenToyStory2 phase 1** (the launcher and installer) is done. Mods are supported through `mod.toml` files; four example mods ship with the launcher.
 
+**Controller support** (Dec 2026) is built and tested with a simulated controller, through `gilrs`. **No physical controller has been tried** (the owner has none), so still unverified: Xbox and PlayStation pads, plugging one in mid-game, how the camera speed and dead zone feel. There is no rumble, and the skateboard mod has no controller button. The controls are in README.md.
+
 ### What's in
 
 - **Buzz:** running, jumping, double jump, stomp, spin attack and charged super spin; the laser and its charged shot; first-person aiming with target lock; poles, ledge grabs, mantling, zip lines, swing bars, pushing boxes and swimming; springs; rocket boots, hover boots, the disc launcher and the grappling hook; getting hurt, dying and lives.
@@ -166,6 +168,7 @@ src/
   level1.rs … 15.rs   each level's start-up and frame script, by internal id
   campaign.rs         campaign order and scene paths
   frontend.rs, save.rs, pause.rs, controls.rs
+  bin/ts2-viewer/     gamepad.rs (controllers), capture.rs (recordings, camera paths)
   pickups.rs, boxes.rs, rewards.rs, particles.rs, laser.rs
   hud.rs, dialog.rs, cutscene.rs
   audio.rs, music.rs, fmv.rs
@@ -285,6 +288,8 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 
 - Every creature keeps moving wherever the camera is (the original freezes distant ones); only nearby ones make sound.
 - First-person mode has mouse look.
+- Controllers (`src/bin/ts2-viewer/gamepad.rs`): the left stick and buttons work as the original's pad. The right stick, which the original never reads, turns the passive camera (pause menu, camera mode; the active camera follows Buzz by itself, so there it does nothing) and aims in first person (up looks up; on the left stick up looks down, as in the original). B also goes back in menus. In the first-person mods RT fires as well.
+- The options' controller page has a second column for the controller's buttons (not the directions or Start, and menus keep their own). They are kept with the camera mode in `controller.txt` beside the saves.
 - The PS1 background picture is drawn behind windows and the sky (the PC version only used two colours from it).
 - Faces stored pure black in otherwise lit objects take the object's light, and fully transparent-textured glass (the kitchen jars) is drawn as green glass.
 - Coins are alpha-tested and write depth (no distance fade).
@@ -309,6 +314,8 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 
 ### Level editor progress
 
+**The owner signed off the level editor on 4 Dec 2026.** The reshape box (stage 3, below) is still undecided.
+
 The owner chose (Dec 2026) to make the editor a section of the launcher rather than an edit mode in `ts2-viewer` or a separate program; its code is the `opents2-editor` library in `crates/editor`, apart from the game. It uses the launcher's egui/wgpu, so it adds no new crates.
 
 - **Milestone 1, pick and inspect (read-only): done.** Choose a level and press Open. In the view, right-drag looks round, W/A/S/D/Q/E fly, the mouse wheel zooms towards the cursor (Shift is faster for both), a left click selects and Escape clears. The inspector shows the selection's kind, its source (`.ngn` layer and instance, `.raw` spawn index, `.dat` list 63 entry) and its properties, including the texture under the cursor. Only the near set (layer 0) is shown and picked. Pickups show as markers (yellow coins, blue others); creatures are drawn unanimated at their spawns.
@@ -327,12 +334,12 @@ The owner chose (Dec 2026) to make the editor a section of the launcher rather t
   - Milestone 2 bugs fixed on the way: a retyped creature kept its old type's behaviour; the editor drew creatures facing backwards.
   - Checks: unit tests (format, added things' edits and undo); a game-data test that adds one of everything offered in all 15 levels (originals unchanged, creatures alive, every added pickup collected). `ts2-viewer --shot` in levels 1, 4, 5 and 7 matched the editor; in Level 1 Buzz walked into each added pickup and an added robot came after him. The tab was driven with injected mouse and key events: add, duplicate, delete, undo, redo, save.
   - The owner tried it by hand, including fighting added enemies in the game. Not verified: playing a level through with additions (Hamm's coins, "find my five"). A copied patrol zone can be too big for a small room; its size can't be edited yet.
-- **Creatures from other levels: built and tested, waiting for the owner to try it.** "Creatures from other levels" in the Add palette lists every type that behaves by itself in some level and has no model in this one (the same rules as milestone 3). Saved as `from = N` on the `[[creature]]`.
+- **Creatures from other levels: done.** "Creatures from other levels" in the Add palette lists every type that behaves by itself in some level and has no model in this one (the same rules as milestone 3). Saved as `from = N` on the `[[creature]]`.
   - `src/guests.rs` brings over the model, textures and the settings of a spawn in the home level. Type ids, behaviour scripts, hit shapes and the sprites of shots are the same in every level. Sounds play as in the home level (`SoundBank::lend`: a level in the sound id's high byte).
   - Only added creatures can be one; an original spawn can't be retyped to one.
   - Checks: a game-data test lends every type to all 15 levels (alive, drawn, right samples); an editor test adds, copies, retypes, undoes, saves and reopens. Thirteen types seen in Level 1 (editor and game); in Level 2 a buzzard from Level 11 chased Buzz, was shot and dropped its coin.
   - Not verified: the sounds by ear, the palette by hand, and boats (ZBOAT) and the mouse away from the water and walls they come from.
-- **Milestone 5, terrain, stages 1 and 2 (resize creatures, level pieces): built and tested, waiting for the owner to try them.**
+- **Milestone 5, terrain, stages 1 and 2 (resize creatures, level pieces): done.**
   - Finding: collision (`TERRAIN.ALL`) can't be split up by visible piece. Measured on all 15 levels: in 13 of them only 47–88% of its area lies within 32 units of a visible surface. Most floors match, but ceilings and many walls are simple invisible surfaces, and few collision objects belong to one piece.
   - Creatures have a Size (25–500%): model, hit shapes and shadow (`Creature::size`). Where their shots start and how far they reach to attack don't change.
   - Level pieces can be duplicated (Ctrl+D puts the copy against the original's longer side, so floors and walls carry on), moved, turned, resized and deleted, and made solid or not. The rules are in `src/pieces.rs`. A piece put somewhere new collides by its own triangles, from both sides. The level's own collision stays where an original piece was; the panel says so when it has any. Special objects can't be edited: scripts use them.
@@ -344,7 +351,7 @@ The owner chose (Dec 2026) to make the editor a section of the launcher rather t
   - Not verified: played by a person, so the difficulty and how the camera feels on the turns.
   - Gaps it showed: the editor has no controls for a course but its start; pieces can't be borrowed from other levels; the level's boundary walls aren't shown, though they stop Buzz at any height; no checkpoints; no speed gained from hopping or steering in the air, as Source has. A newer version of an example mod overwrites the player's edits to it.
 - **Pit, for the trailer: built and tested, waiting for the owner to try it.** `mods/pit` puts 100 enemies of eight types in Level 10's lift shaft, on a floor of copied pieces, with Buzz on a plank above (`[start]`, and an empty `[course]` so dying costs no life). Checked in `ts2-viewer`: he stays on the plank, jumps in, is attacked, dies and starts again. Not verified: played by a person.
-- **Play from here, several at once, Buzz's start: built and tested, waiting for the owner to try them.**
+- **Play from here, several at once, Buzz's start: done.**
   - Play from here saves, then starts the game (`--start`) with Buzz on the floor below the camera, with the enabled mods and the editor's own.
   - Ctrl+click, or a dragged box, selects several things to move, place, duplicate or delete as one edit. A box takes the creatures and pickups it can see, or added pieces if there are none.
   - Buzz shows where he starts. "Move Buzz's start", his panel and Reset write the scene file's `[start]`.
