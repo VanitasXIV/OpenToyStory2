@@ -1,7 +1,7 @@
 //! The launcher's "Level Editor" tab: the editor's mod, the level, the 3D view and the inspector.
 //!
-//! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a
-//! left click selects what is under the cursor and Escape clears the selection. Ctrl+click adds to
+//! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, the mouse
+//! wheel zooms towards the cursor, Shift is faster, a left click selects what is under the cursor and Escape clears the selection. Ctrl+click adds to
 //! the selection; dragging a box selects the creatures and pickups in it (or added pieces). Delete removes
 //! the selection and Ctrl+D duplicates it; Ctrl+Z / Ctrl+Y undo and redo;
 //! Ctrl+S saves. The palette adds creatures and pickups: pick one, then click the floor.
@@ -19,6 +19,8 @@ use crate::render::Renderer;
 
 /// World units a second.
 const FLY_SPEED: f32 = 6.0;
+/// World units per point of mouse wheel scroll (a notch is 40 points).
+const ZOOM_SPEED: f32 = 0.05;
 /// Radians a point of mouse drag.
 const LOOK_SPEED: f32 = 0.005;
 
@@ -253,7 +255,7 @@ impl EditorTab {
         let Some(open) = self.open.as_mut() else {
             ui.add_space(12.0);
             ui.label("Pick a mod (or make one) and a level, then press Open. Without a mod you can look and select, but not save.");
-            ui.label("In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a left click selects (Ctrl: several, or drag a box), Escape clears.");
+            ui.label("In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, the mouse wheel zooms, Shift is faster, a left click selects (Ctrl: several, or drag a box), Escape clears.");
             return resp;
         };
         if let Some(h) = open.selected {
@@ -851,6 +853,18 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
     });
 }
 
+/// The mouse wheel moves the camera towards whatever is under the cursor, or away from it.
+fn zoom(ui: &egui::Ui, response: &egui::Response, cam: &mut Camera) {
+    let Some(at) = response.hover_pos() else { return };
+    // Shift turns the wheel's scroll sideways.
+    let (scroll, fast) = ui.input(|i| (i.smooth_scroll_delta.x + i.smooth_scroll_delta.y, if i.modifiers.shift { 4.0 } else { 1.0 }));
+    if scroll != 0.0 {
+        let (at, size) = (at - response.rect.min, response.rect.size());
+        let ray = cam.ray(Vec2::new(at.x, at.y), Vec2::new(size.x, size.y));
+        cam.pos += game_to_world(ray.dir).normalize() * scroll * ZOOM_SPEED * fast;
+    }
+}
+
 fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let Some(rs) = frame.wgpu_render_state() else {
@@ -865,6 +879,7 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
         let d = response.drag_delta();
         open.cam.look(d.x * LOOK_SPEED, -d.y * LOOK_SPEED);
     }
+    zoom(ui, &response, &mut open.cam);
     let mut moving = false;
     if response.hovered() && !ui.ctx().wants_keyboard_input() {
         let (dt, step, escape, delete) = ui.input(|i| {
@@ -1016,6 +1031,38 @@ mod tests {
         panel(ctx, open, vec![egui::Event::PointerMoved(pos)]);
         panel(ctx, open, vec![button(true)]);
         panel(ctx, open, vec![button(false)]);
+    }
+
+    /// Scrolling up over the view goes forwards, and down goes back to the same place.
+    #[test]
+    fn wheel_zooms() {
+        let ctx = egui::Context::default();
+        let mut cam = Camera { pos: Vec3::ZERO, yaw: 0.7, pitch: -0.2 };
+        let mut notch = |pos: egui::Pos2, y: f32| {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, y), modifiers: Default::default() };
+            let mut events = vec![egui::Event::PointerMoved(pos), wheel];
+            // The first frame places the view, and egui spreads a notch over several more.
+            for _ in 0..60 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), events: std::mem::take(&mut events), ..Default::default() }, |ctx| {
+                    egui::SidePanel::left("side").exact_width(100.0).show(ctx, |_| {});
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let (_, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+                        zoom(ui, &response, &mut cam);
+                    });
+                });
+            }
+            cam
+        };
+        let centre = egui::pos2(250.0, 150.0);
+        notch(centre, 0.0);
+        let near = notch(centre, 1.0);
+        assert!((near.pos.length() - 40.0 * ZOOM_SPEED).abs() < 0.1, "{near:?}");
+        assert!(near.pos.normalize().dot(near.forward()) > 0.99, "{near:?}");
+        assert!(notch(centre, -1.0).pos.length() < 0.1);
+        // Over the side panel, the wheel isn't the view's.
+        let before = notch(egui::pos2(20.0, 150.0), 0.0).pos;
+        assert_eq!(notch(egui::pos2(20.0, 150.0), 1.0).pos, before);
     }
 
     /// With the user's game: a piece is copied, turned, made unsolid and deleted with the mouse.
