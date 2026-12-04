@@ -15,6 +15,8 @@ pub enum Mode {
     /// One campaign level (1–15) in the free camera; F plays (as Buzz, or as a play-as mod's
     /// character). With mod folders, they go in `OPENTS2_MODS` as for `Modded`.
     LevelTester(usize, Vec<PathBuf>),
+    /// The same, played at once from a point (the engine's `--start`).
+    PlayFrom(usize, Vec<PathBuf>, String),
 }
 
 /// A resolved launch: the program, its arguments and environment.
@@ -28,16 +30,19 @@ pub struct Plan {
 
 pub fn plan(engine: &Path, game: &Path, cd: Option<&Path>, home: &Path, mode: &Mode) -> Plan {
     let mut args: Vec<OsString> = Vec::new();
-    if let Mode::LevelTester(n, _) = mode {
+    if let Mode::LevelTester(n, _) | Mode::PlayFrom(n, _, _) = mode {
         args.push("--level".into());
         args.push(n.to_string().into());
     }
     args.push(game.into());
+    if let Mode::PlayFrom(_, _, at) = mode {
+        args.extend(["--start".into(), at.into()]);
+    }
     let mut env = vec![("TS2_GAME_DIR", game.into())];
     if let Some(cd) = cd {
         env.push(("TS2_CD_DIR", cd.into()));
     }
-    if let Mode::Modded(dirs) | Mode::LevelTester(_, dirs) = mode
+    if let Mode::Modded(dirs) | Mode::LevelTester(_, dirs) | Mode::PlayFrom(_, dirs, _) = mode
         && !dirs.is_empty()
     {
         env.push(("OPENTS2_MODS", std::env::join_paths(dirs).unwrap_or_default()));
@@ -86,6 +91,9 @@ mod tests {
         let p = plan(engine, game, None, home, &Mode::LevelTester(4, vec![PathBuf::from("m1")]));
         assert_eq!(p.args, ["--level", "4", "G"]);
         assert_eq!(p.env[1].0, "OPENTS2_MODS");
+
+        let p = plan(engine, game, None, home, &Mode::PlayFrom(4, vec![], "1,2,3,90".into()));
+        assert_eq!(p.args, ["--level", "4", "G", "--start", "1,2,3,90"]);
 
         let mods = vec![PathBuf::from("m1"), PathBuf::from("m2")];
         let p = plan(engine, game, None, home, &Mode::Modded(mods.clone()));

@@ -1205,6 +1205,8 @@ pub struct Player {
     /// Deviation (mod): the Tin Man's bounce gait (`animation = "hop"`, mods/README.md):
     /// holding a direction on the ground makes a low hop on every landing. Off by default.
     pub hop_gait: bool,
+    /// Deviation (mod): a jump held while landing jumps again (`course`).
+    pub auto_hop: bool,
     /// Deviation (mod): the current jump is the gait's low hop, not a pressed jump.
     pub hop_low: bool,
     /// Deviation (mod): the low hop's launch speed (`HOP_VY` unless a mod's `hop_height` changes it).
@@ -1358,6 +1360,7 @@ impl Player {
             floating: false,
             rocket: 0,
             hop_gait: false,
+            auto_hop: false,
             hop_low: false,
             hop_vy: HOP_VY,
             touch_reach: 0,
@@ -1509,6 +1512,11 @@ impl Player {
 
     fn sound(&mut self, id: u16) {
         self.sounds.push(Sound { id, voice: false });
+    }
+
+    /// Deviation (mod): stops whatever he's doing, boots included.
+    pub fn stop_moves(&mut self) {
+        self.clear_moves();
     }
 
     /// 0x433ED0: whatever Buzz is doing stops (mantle, climb, zip line, spin, stomp, laser,
@@ -2453,6 +2461,9 @@ impl Player {
             (true, 1) => 0x400,
             _ => 0x40,
         };
+        if self.auto_hop && held && self.on_floor {
+            self.jump = JumpPhase::None;
+        }
         let vy = &mut self.vel[1];
         if !held {
             if self.on_floor {

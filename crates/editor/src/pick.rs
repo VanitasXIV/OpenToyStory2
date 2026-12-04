@@ -88,6 +88,8 @@ pub enum Target {
     Spawn(usize),
     /// A pickup: index in the engine's pickup list (the `.dat` list 63 entries first).
     Pickup(usize),
+    /// Where Buzz starts.
+    Start,
 }
 
 /// The geometry a ray is tested against.

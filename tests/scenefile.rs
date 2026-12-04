@@ -124,10 +124,9 @@ fn added_creatures_live_and_added_pickups_collect_in_every_level() {
                 assert_eq!(s.pos, at);
                 assert_eq!(specials.get(item.id as i32).unwrap().pos, before.get(item.id as i32).unwrap().pos, "the original stays put");
             }
-            // Those locked behind a move can't be taken yet, like the originals.
             let events = p.tick([at[0], at[1] + 230.0, at[2]], at);
             let taken = events.iter().any(|e| matches!(e, ts2::pickups::Event::Collected { index, .. } if *index == i));
-            assert_eq!(taken, item.radius != 0, "{}: pickup {:#x}", level.name, item.id);
+            assert!(taken, "{}: pickup {:#x}", level.name, item.id);
         }
     }
 }

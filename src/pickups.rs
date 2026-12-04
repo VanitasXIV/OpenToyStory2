@@ -330,13 +330,14 @@ impl Pickups {
     pub fn add(&mut self, point: PickupPoint, objects: &[Option<Object>]) {
         let PickupPoint { pos, id } = point;
         let size = objects.get(id as usize).copied().flatten().map_or(0x11, |o| (o.size >> 3) as u8);
+        // Never locked behind a move, as the level's own may be.
         let locked = self.gates.iter().any(|g| g.2 == id);
         let sprite = id < 0x30;
         self.items.push(Pickup {
             id,
             kind: self.kind_of(id, objects),
             pos,
-            radius: if sprite { 0x11 } else if locked { 0 } else { size },
+            radius: if sprite { 0x11 } else if locked { 0x1F } else { size },
             floor: None,
             removed: false,
             scale: 1.0,

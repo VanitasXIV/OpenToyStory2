@@ -1,0 +1,9 @@
+id = "pit"
+name = "Pit"
+version = "0.1.0"
+authors = ["lewiloon2k"]
+description = "Elevator Hop (level 10): Buzz stands on a plank over a pit with 100 enemies in it."
+engine = "0.1"
+
+[editor]
+version = 1

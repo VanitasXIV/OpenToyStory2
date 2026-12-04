@@ -294,6 +294,16 @@ impl Launcher {
         self.start(Mode::LevelTester(n, dirs), "Level Tester");
     }
 
+    /// The editor's level from the editor's camera, with the enabled mods and the editor's own.
+    fn play_here(&mut self, p: opents2_editor::ui::PlayHere) {
+        let mut dirs = self.enabled_mod_dirs();
+        if let Some(d) = p.mod_dir.filter(|d| !dirs.contains(d)) {
+            dirs.push(d);
+        }
+        let [x, y, z] = p.start.pos;
+        self.start(Mode::PlayFrom(p.level, dirs, format!("{x},{y},{z},{}", p.start.facing)), "Level Editor's game");
+    }
+
     fn game_files_tab(&mut self, ui: &mut egui::Ui) {
         ui.heading("Toy Story 2 folder");
         ui.label("OpenToyStory2 plays from your own installed copy of the PC game. Nothing is copied or changed.");
@@ -540,7 +550,10 @@ impl eframe::App for Launcher {
             Tab::LevelTester => self.level_tester_tab(ui),
             Tab::Editor => {
                 let game = self.config.game_dir.clone().filter(|_| self.game.is_ok());
-                let r = self.editor.ui(ui, frame, game.as_deref(), &paths::mods_dir(), &mut self.config.level);
+                let r = self.editor.ui(ui, frame, game.as_deref(), &paths::mods_dir(), &mut self.config.level, self.running.is_some());
+                if let Some(p) = r.play {
+                    self.play_here(p);
+                }
                 if r.mods_changed {
                     self.refresh();
                 } else if r.level_changed {

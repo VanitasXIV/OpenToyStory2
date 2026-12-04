@@ -965,6 +965,10 @@ struct Viewer {
     player_creature: Option<usize>,
     /// Original player start for this level, from the user's toy2.exe.
     start: Option<exe::PlayerStart>,
+    /// Deviation (mod): the start scene files (or `--start`) put in this level, in place of `start`.
+    placed: Option<ts2::scenefile::Start>,
+    /// Deviation (mod): the course scene files put in this level.
+    course: Option<ts2::course::Run>,
     /// Animation indices for idle, run and jump. Placeholders until the real ones are identified.
     /// Buzz's move table from toy2.exe; drives his animations in play mode.
     buzz: Option<buzz::BuzzAnimator>,
@@ -2799,19 +2803,29 @@ impl Viewer {
                     }
                 }
             }
+            // Deviation (mod): a scene file's course.
+            if let Some(c) = self.course.as_mut()
+                && c.tick(player, ticks)
+                && let Some(a) = self.audio.as_ref()
+            {
+                self.jingles.push(Jingle { steps: a.bank.jingle(-2).to_vec(), next: 0, timer: 0, pos: player.pos });
+            }
             // Death (0x52B7DC = 2): after the countdown, back at the start with a life fewer.
-            if player.health < 0 && player.dying == 0 && player.lives == 0 && self.front.is_some() {
+            if player.health < 0 && player.dying == 0 && player.lives == 0 && self.front.is_some() && self.course.is_none() {
                 // No lives left: game over (the front end takes it from here).
                 self.out_of_lives = true;
             } else if player.health < 0 && player.dying == 0 {
                 let (at, facing) = match self.start {
                     Some(s) => {
                         let g = Vec3::from(s.pos);
-                        (self.world.start_floor(g), s.angle as i32)
+                        (self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)), s.angle as i32)
                     }
                     None => (player.spawn, 0),
                 };
                 player.respawn(at, facing);
+                if let Some(c) = self.course.as_mut() {
+                    c.restart(player);
+                }
                 println!("Buzz lost a life: {} left", player.lives);
             }
             // Pickups and jingles, one 60 Hz tick at a time (0x440F70 / 0x4A0F80 / 0x49E9D0).
@@ -3566,6 +3580,9 @@ impl Viewer {
                     Some((i, [(w as f32).abs(), (h as f32).abs()]))
                 };
                 let mut q = self.hud_state.quads(&status, &self.hud_sprites);
+                for (k, line) in self.course.iter().flat_map(|c| c.text()).enumerate() {
+                    ts2::pause::text(&mut q, &self.hud_sprites, 0x10 + 12 * k as i32, &line, [0x80, 0x80, 0]);
+                }
                 if let Some(c) = self.script.as_ref().and_then(|l| l.cutscene.as_ref()) {
                     q.extend(c.dialog.quads());
                 }
@@ -3689,7 +3706,7 @@ impl Viewer {
             _ => (Vec3::from(world_to_game(self.cam.pos + self.cam.forward() * 3.0)), 0),
         };
         let feet = match self.start {
-            Some(_) if !self.held(KeyCode::ShiftLeft) => self.world.start_floor(g),
+            Some(_) if !self.held(KeyCode::ShiftLeft) => self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)),
             _ => self.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z)),
         };
         let mut player = game::Player::new(feet);
@@ -5076,6 +5093,16 @@ fn main() {
         args.remove(i);
         START_FULLSCREEN.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    // `--start x,y,z,facing` (level units, degrees): a level opened directly is played from there.
+    let mut start_at = None;
+    if let Some(i) = args.iter().position(|a| a == "--start") {
+        let words: Vec<String> = args.drain(i..(i + 2).min(args.len())).collect();
+        start_at = words.get(1).and_then(|w| ts2::scenefile::Start::parse(w));
+        if start_at.is_none() {
+            eprintln!("--start requires x,y,z,facing");
+            process::exit(2);
+        }
+    }
     let mut record_input = None;
     if let Some(i) = args.iter().position(|a| a == "--record-input") {
         let words: Vec<String> = args.drain(i..(i + 2).min(args.len())).collect();
@@ -5190,7 +5217,16 @@ fn main() {
         viewer.recorder = Some(Recorder { path, log, on: false, done: false });
         println!("--record-input: recording starts when Buzz is put in the level (F)");
     }
+    if let Some(s) = start_at {
+        viewer.placed = Some(s);
+        viewer.start = Some(player_start(s));
+        viewer.toggle_play();
+    }
     run(viewer, shot);
+}
+
+fn player_start(s: ts2::scenefile::Start) -> exe::PlayerStart {
+    exe::PlayerStart { pos: s.pos, angle: (s.facing / 360.0 * 4096.0) as i16 }
 }
 
 /// Loads a level (or a front-end scene) from its `.ngn` and the files beside it.
@@ -5376,6 +5412,9 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     }
     // Player start: table in the user's toy2.exe (game dir = two levels above levelNN\).
     let start = game_exe.as_ref().zip(exe::level_number(level_path)).and_then(|(e, level)| e.player_start(level).ok());
+    let course = scenes.iter().rev().find_map(|s| s.course.clone()).map(ts2::course::Run::new);
+    let placed = scenes.iter().rev().find_map(|s| s.start);
+    let start = placed.map(player_start).or(start);
     let buzz = game_exe.as_ref().and_then(|e| e.buzz_moves().ok()).map(buzz::BuzzAnimator::new);
     // Sound effects from data\sfx, as the level loads them (0x47EC20).
     // Silent when rendering screenshots (`--shot`).
@@ -5548,6 +5587,8 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         demo: None,
         demo_file: None,
         out_of_lives: false,
+        placed,
+        course,
         game_dir: level_path.ancestors().nth(3).map(std::path::Path::to_path_buf),
         level_track: level_no.and_then(|lv| ts2::campaign::LEVELS.iter().position(|l| l.internal_id == lv)),
         music_track: level_no.and_then(|lv| ts2::campaign::LEVELS.iter().position(|l| l.internal_id == lv)),

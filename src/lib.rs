@@ -10,6 +10,7 @@ pub mod buzz;
 pub mod camera;
 pub mod campaign;
 pub mod controls;
+pub mod course;
 pub mod creatures;
 pub mod cutscene;
 pub mod dialog;

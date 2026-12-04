@@ -185,6 +185,14 @@ solid = true                    # collides where it now is
 [[new_piece]]                   # an added piece
 copy = 12                       # the original piece it copies; the rest as [[piece]]
 pos = [100.0, 0.0, 200.0]
+[start]                         # where Buzz starts, instead of the level's own start
+pos = [0.0, -100.0, 0.0]        # he's put on the floor below this
+facing = 90.0
+[course]                        # a timed course (src/course.rs), where dying costs no life; written by
+                                # hand, the editor keeps it
+fall = 1200.0                   # below this height (+Y down) he's put back at the start; no life lost
+finish = [5000.0, 0.0, 0.0]     # standing within 1300 units of this ends the run; optional, as `fall`
+auto_hop = true                 # holding jump jumps again on landing
 ```
 
 Implemented in `src/scenefile.rs` (Dec 2026, milestones 2, 3 and 5). This replaced the first sketch's

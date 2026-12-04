@@ -1,0 +1,771 @@
+# Made with the OpenToyStory2 level editor. Indices are positions in the level's own lists.
+
+[[creature]]
+type = "ZURG1"
+pos = [-4109, -40320, -2025]
+facing = 69.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [-3507, -40320, -2147]
+facing = 129.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [-2829, -40320, -2061]
+facing = 175.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-2317, -40320, -2002]
+facing = 160.0
+
+[[creature]]
+type = "ZPOD"
+pos = [-1671, -40320, -2160]
+facing = 302.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [-1168, -40320, -2092]
+facing = 324.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [79, -40320, -2020]
+facing = 289.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [500, -40320, -2092]
+facing = 360.0
+from = 2
+
+[[creature]]
+type = "RATTLE"
+pos = [1171, -40320, -2036]
+facing = 169.0
+
+[[creature]]
+type = "ZPOD"
+pos = [1761, -40320, -2050]
+facing = 202.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [2360, -40320, -2005]
+facing = 252.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [2823, -40320, -2066]
+facing = 125.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [4060, -40320, -2148]
+facing = 86.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-4081, -40320, -1486]
+facing = 281.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [-3464, -40320, -1468]
+facing = 84.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [-2917, -40320, -1448]
+facing = 204.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-2336, -40320, -1488]
+facing = 349.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [-1738, -40320, -1537]
+facing = 49.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-605, -40320, -1486]
+facing = 270.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [23, -40320, -1470]
+facing = 134.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [586, -40320, -1520]
+facing = 96.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [1086, -40320, -1421]
+facing = 96.0
+
+[[creature]]
+type = "ZPOD"
+pos = [1685, -40320, -1495]
+facing = 321.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [2287, -40320, -1580]
+facing = 169.0
+from = 11
+
+[[creature]]
+type = "SHINY"
+pos = [3533, -40320, -1479]
+facing = 324.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [4008, -40320, -1530]
+facing = 122.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-4048, -40320, -841]
+facing = 326.0
+
+[[creature]]
+type = "ZPOD"
+pos = [-3525, -40320, -902]
+facing = 342.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [-2922, -40320, -881]
+facing = 164.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-2257, -40320, -859]
+facing = 319.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [-1177, -40320, -894]
+facing = 31.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-623, -40320, -947]
+facing = 9.0
+from = 1
+
+[[creature]]
+type = "ZPOD"
+pos = [-39, -40320, -947]
+facing = 37.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [515, -40320, -854]
+facing = 23.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [1184, -40320, -916]
+facing = 140.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [1817, -40320, -956]
+facing = 165.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [2841, -40320, -840]
+facing = 282.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [3546, -40320, -985]
+facing = 251.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [4004, -40320, -992]
+facing = 34.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-4131, -40320, -279]
+facing = 232.0
+
+[[creature]]
+type = "ZGCAR"
+pos = [-3441, -40320, -410]
+facing = 141.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-1094, -40320, -324]
+facing = 122.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [33, -40320, -417]
+facing = 5.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [511, -40320, -375]
+facing = 151.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [1194, -40320, -275]
+facing = 187.0
+
+[[creature]]
+type = "ZPOD"
+pos = [3513, -40320, -267]
+facing = 279.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [4130, -40320, -395]
+facing = 323.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-4117, -40320, 319]
+facing = 54.0
+from = 1
+
+[[creature]]
+type = "BUZZARD"
+pos = [-1088, -40320, 223]
+facing = 354.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-649, -40320, 173]
+facing = 212.0
+
+[[creature]]
+type = "ZPOD"
+pos = [9, -40320, 242]
+facing = 85.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [544, -40320, 204]
+facing = 318.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [1184, -40320, 247]
+facing = 210.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [4064, -40320, 297]
+facing = 246.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-3985, -40320, 889]
+facing = 29.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [-3524, -40320, 831]
+facing = 86.0
+from = 5
+
+[[creature]]
+type = "FATBLOKE"
+pos = [-1137, -40320, 789]
+facing = 170.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-570, -40320, 869]
+facing = 354.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [33, -40320, 852]
+facing = 120.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [1141, -40320, 819]
+facing = 256.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [3472, -40320, 805]
+facing = 32.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [4137, -40320, 803]
+facing = 65.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-3991, -40320, 1417]
+facing = 137.0
+
+[[creature]]
+type = "ZPOD"
+pos = [-3452, -40320, 1449]
+facing = 66.0
+from = 4
+
+[[creature]]
+type = "ZURG1"
+pos = [-2959, -40320, 1379]
+facing = 244.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [-1738, -40320, 1467]
+facing = 58.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [-1153, -40320, 1392]
+facing = 250.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-581, -40320, 1395]
+facing = 94.0
+
+[[creature]]
+type = "ZPOD"
+pos = [-78, -40320, 1395]
+facing = 122.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [654, -40320, 1387]
+facing = 31.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [1204, -40320, 1351]
+facing = 117.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [2349, -40320, 1450]
+facing = 357.0
+from = 2
+
+[[creature]]
+type = "RATTLE"
+pos = [2836, -40320, 1402]
+facing = 312.0
+
+[[creature]]
+type = "ZPOD"
+pos = [3488, -40320, 1335]
+facing = 11.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [4100, -40320, 1383]
+facing = 357.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-4064, -40320, 2026]
+facing = 303.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [-3533, -40320, 2056]
+facing = 287.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [-2331, -40320, 2018]
+facing = 217.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [-1717, -40320, 1985]
+facing = 3.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [-1081, -40320, 2008]
+facing = 7.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-540, -40320, 1950]
+facing = 255.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [22, -40320, 2055]
+facing = 185.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [607, -40320, 1920]
+facing = 2.0
+from = 1
+
+[[creature]]
+type = "SHINY"
+pos = [1689, -40320, 1982]
+facing = 221.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [2290, -40320, 2024]
+facing = 312.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [2971, -40320, 1921]
+facing = 62.0
+
+[[creature]]
+type = "ZPOD"
+pos = [3547, -40320, 1989]
+facing = 219.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [4096, -40320, 2012]
+facing = 250.0
+from = 11
+
+[[creature]]
+type = "SHINY"
+pos = [-4075, -40320, 2576]
+facing = 127.0
+from = 5
+
+[[creature]]
+type = "BUZZARD"
+pos = [-2956, -40320, 2524]
+facing = 169.0
+from = 11
+
+[[creature]]
+type = "RATTLE"
+pos = [-2368, -40320, 2589]
+facing = 211.0
+
+[[creature]]
+type = "ZPOD"
+pos = [-1699, -40320, 2628]
+facing = 38.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [-1105, -40320, 2611]
+facing = 344.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [-575, -40320, 2602]
+facing = 319.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [37, -40320, 2630]
+facing = 324.0
+from = 2
+
+[[creature]]
+type = "ZURG1"
+pos = [1220, -40320, 2602]
+facing = 37.0
+from = 1
+
+[[creature]]
+type = "ZPOD"
+pos = [1712, -40320, 2546]
+facing = 161.0
+from = 4
+
+[[creature]]
+type = "FATBLOKE"
+pos = [2318, -40320, 2630]
+facing = 333.0
+from = 11
+
+[[creature]]
+type = "ZURG3"
+pos = [2949, -40320, 2590]
+facing = 219.0
+from = 1
+
+[[creature]]
+type = "ZGCAR"
+pos = [3495, -40320, 2570]
+facing = 306.0
+from = 2
+
+[[new_piece]]
+copy = 131
+pos = [-3750.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-2250.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-750.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [750.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [2250.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [3750.0, -40100.0, -1810.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-3750.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [-2250.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-750.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [750.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [2250.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [3750.0, -40100.0, -430.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-3750.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-2250.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [-750.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [750.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [2250.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [3750.0, -40100.0, 950.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [-3750.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-2250.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-750.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [750.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [2250.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.30674847960472107, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 318
+pos = [3750.0, -40100.0, 2330.0]
+turn = 0.0
+size = [1.003999948501587, 0.4000000059604645, 0.921999990940094]
+solid = true
+
+[[new_piece]]
+copy = 131
+pos = [-3500.0, -42300.0, 1800.0]
+turn = 0.0
+size = [1.399999976158142, 0.30674847960472107, 0.30000001192092896]
+solid = true
+
+[start]
+pos = [-2600.0, -42510.0, 1800.0]
+facing = 90.0
+
+[course]
+auto_hop = false

@@ -118,7 +118,7 @@ One level by campaign number (1–15), in a free camera; F plays as Buzz and bac
 cargo run --release --bin ts2-viewer -- --level 4
 ```
 
-A level opened this way starts with every ability, so the gadget cages are open. Other flags: `--fullscreen`, `--mod <folder>` (repeatable), `--shot` (see [capture.md](capture.md)).
+A level opened this way starts with every ability, so the gadget cages are open. Other flags: `--fullscreen`, `--mod <folder>` (repeatable), `--start x,y,z,facing` (plays at once from that point; level units, degrees), `--shot` (see [capture.md](capture.md)).
 
 The launcher:
 
@@ -325,7 +325,7 @@ The owner chose (Dec 2026) to make the editor a section of the launcher rather t
   - Offered: ordinary enemies, bystanders, coins, batteries, lives, shields and power-ups. Left out by the owner's decision: bosses, "find my five" characters (scripts expect exactly five), the plane and its box, tokens, challenge items, signs and Mr Potato Head's parts. The rules are `scenefile::stands_alone` and `can_add`.
   - Only coins were ever list 63 pickups; the others are single special objects. Extra ones are drawn as copies (`Specials::add_copy`, ids from `pickups::COPIES`). Added creatures and pickups go at the end of the engine's lists, so scripts' indices hold.
   - Milestone 2 bugs fixed on the way: a retyped creature kept its old type's behaviour; the editor drew creatures facing backwards.
-  - Checks: unit tests (format, added things' edits and undo); a game-data test that adds one of everything offered in all 15 levels (originals unchanged, creatures alive, pickups collected unless locked behind a move). `ts2-viewer --shot` in levels 1, 4, 5 and 7 matched the editor; in Level 1 Buzz walked into each added pickup and an added robot came after him. The tab was driven with injected mouse and key events: add, duplicate, delete, undo, redo, save.
+  - Checks: unit tests (format, added things' edits and undo); a game-data test that adds one of everything offered in all 15 levels (originals unchanged, creatures alive, every added pickup collected). `ts2-viewer --shot` in levels 1, 4, 5 and 7 matched the editor; in Level 1 Buzz walked into each added pickup and an added robot came after him. The tab was driven with injected mouse and key events: add, duplicate, delete, undo, redo, save.
   - The owner tried it by hand, including fighting added enemies in the game. Not verified: playing a level through with additions (Hamm's coins, "find my five"). A copied patrol zone can be too big for a small room; its size can't be edited yet.
 - **Creatures from other levels: built and tested, waiting for the owner to try it.** "Creatures from other levels" in the Add palette lists every type that behaves by itself in some level and has no model in this one (the same rules as milestone 3). Saved as `from = N` on the `[[creature]]`.
   - `src/guests.rs` brings over the model, textures and the settings of a spawn in the home level. Type ids, behaviour scripts, hit shapes and the sprites of shots are the same in every level. Sounds play as in the home level (`SoundBank::lend`: a level in the sound id's high byte).
@@ -339,5 +339,15 @@ The owner chose (Dec 2026) to make the editor a section of the launcher rather t
   - A changed piece also goes into the low-detail set, drawn far away, and its old low-detail twin is hidden. Where that set merges several pieces into one, a moved or deleted piece still shows from afar.
   - Checks: game-data tests on all 15 levels (pieces put where they already are keep their bounds; copied floors hold), editor tests (copy, resize, move, delete, undo, save, reopen; the panel's buttons clicked). In `ts2-viewer`, Level 2: Buzz stood on a raised copied floor, a copied fence stopped him, he walked off the edge; robots at 50%, 100% and 200%.
   - Not verified: the tab by hand, fighting resized creatures, bosses resized, copies in Level 4's rooms.
+- **Bunnyhop, a test of the tools: built and tested, the owner signed it off.** `mods/bunnyhop` is a rocket-boot course over Level 2, made of copied level pieces and added pickups. It needed the `[course]` table (`src/course.rs`), and added pickups are no longer locked behind a move.
+  - Checks: `tests/bunnyhop.rs` plays it with a bot, exactly and up to 2 ticks early or late: all 8 runs finish, in about 18 seconds. In `ts2-viewer`: the boots, hopping with Space held, the timer, falling and restarting, the finish (Buzz placed there).
+  - Not verified: played by a person, so the difficulty and how the camera feels on the turns.
+  - Gaps it showed: the editor has no controls for a course but its start; pieces can't be borrowed from other levels; the level's boundary walls aren't shown, though they stop Buzz at any height; no checkpoints; no speed gained from hopping or steering in the air, as Source has. A newer version of an example mod overwrites the player's edits to it.
+- **Pit, for the trailer: built and tested, waiting for the owner to try it.** `mods/pit` puts 100 enemies of eight types in Level 10's lift shaft, on a floor of copied pieces, with Buzz on a plank above (`[start]`, and an empty `[course]` so dying costs no life). Checked in `ts2-viewer`: he stays on the plank, jumps in, is attacked, dies and starts again. Not verified: played by a person.
+- **Play from here, several at once, Buzz's start: built and tested, waiting for the owner to try them.**
+  - Play from here saves, then starts the game (`--start`) with Buzz on the floor below the camera, with the enabled mods and the editor's own.
+  - Ctrl+click, or a dragged box, selects several things to move, place, duplicate or delete as one edit. A box takes the creatures and pickups it can see, or added pieces if there are none.
+  - Buzz shows where he starts. "Move Buzz's start", his panel and Reset write the scene file's `[start]`.
+  - Checks: unit tests; the tab driven with injected mouse and key events; the game opened in a window from a point. Not verified: the tab by hand.
 - **Stage 3, a reshape box: not started, waiting for the owner's decision.** One stretch or shift applied to everything inside a box: both mesh sets, collision, boundary walls, spawns, pickups and the `level.dat` points (ledges, poles, zip lines, hooks). Try one box in one level first. Movers, special objects and positions written into level scripts would stay where they are.
 4. **Other platforms:** Linux and macOS packages; the engine's default game path must stop assuming `C:\`.

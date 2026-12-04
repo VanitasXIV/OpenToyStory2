@@ -1,0 +1,9 @@
+id = "bunnyhop"
+name = "Bunnyhop"
+version = "0.1.0"
+authors = ["lewiloon2k"]
+description = "A rocket-boot bunnyhop course in the sky over Andy's Neighborhood (level 2). Hold jump and steer. Fall and you start again."
+engine = "0.1"
+
+[editor]
+version = 1
