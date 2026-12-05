@@ -136,7 +136,7 @@ Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftw
 powershell -ExecutionPolicy Bypass -File tools\installer\build.ps1
 ```
 
-It builds the release `opents2` and `ts2-viewer` and writes `target\installer\OpenToyStory2-<version>-setup.exe`. The version comes from `crates/launcher/Cargo.toml`. The C runtime is linked statically (`.cargo/config.toml`), so players don't need the VC++ redistributable.
+It builds the release `opents2` and `ts2-viewer` and writes `target\installer\OpenToyStory2-<version>-setup.exe`. The version comes from `crates/launcher/Cargo.toml`. The C runtime is linked statically (`.cargo/config.toml`), so players don't need the VC++ redistributable. The script also remaps the builder's home folder in the embedded source paths, so release executables don't contain a user name; a plain `cargo build --release` doesn't, so build releases with the script.
 
 The installed launcher keeps its settings in `%APPDATA%\OpenToyStory2\opents2.toml` (`OPENTS2_HOME` overrides), mods in `mods\` beside it, the engine's last output in `last-run.log`, and a disc image's music and movies (about 370 MB) in `disc\`. Saves go to `%APPDATA%\ts2-rust` (`TS2_SAVE_DIR` overrides).
 

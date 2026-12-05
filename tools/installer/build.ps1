@@ -11,6 +11,10 @@ Set-Location $root
 $version = (Select-String -Path 'crates\launcher\Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 Write-Host "OpenToyStory2 $version"
 
+# Keep the builder's home folder (and so their user name) out of the executables: Rust embeds
+# the source paths of every crate, including those under ~\.cargo. This variable replaces the
+# rustflags in .cargo\config.toml, so it repeats crt-static.
+$env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:USERPROFILE=build") -join [char]31
 cargo build --release --bin opents2 --bin ts2-viewer
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
