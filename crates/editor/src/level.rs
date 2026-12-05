@@ -20,7 +20,7 @@ use ts2::pickups::Kind;
 use ts2::pieces::{self, Placing};
 use ts2::scene::{self, Batch, Blend, GpuVertex};
 use ts2::guests::{Guests, Offer};
-use ts2::scenefile::{self, NewCreature, NewPiece, PieceEdit, Scene};
+use ts2::scenefile::{self, NewCreature, NewPiece, PieceEdit, Scene, Start};
 
 use crate::pick::{Hit, PickSet, Pickable, Ray, Shape, Target};
 
@@ -133,6 +133,8 @@ struct Source {
     /// The `.ngn`'s own level pieces, and the level's collision.
     layers: Vec<ngn::Layer>,
     terrain: Option<Terrain>,
+    /// Buzz's start, from the user's `toy2.exe`.
+    start: Option<Start>,
 }
 
 pub struct EditorLevel {
@@ -144,8 +146,8 @@ pub struct EditorLevel {
     pub pickups: Vec<PickupInfo>,
     /// Special-object id of each (layer, instance) that is one.
     pub specials: HashMap<(usize, usize), u16>,
-    /// The player's start (level units) and facing (radians), from the user's `toy2.exe`.
-    pub start: Option<(Vec3, f32)>,
+    /// Where Buzz starts.
+    pub start: Option<Start>,
     pub picks: PickSet,
     /// The triangles drawn for each pickable, parallel to `picks.items`: the highlight.
     pub outlines: Vec<Vec<[Vec3; 3]>>,
@@ -211,14 +213,14 @@ impl EditorLevel {
             Some((Ok(lists), Ok(objects))) => (ts2::formats::leveldat::pickup_points(&lists), objects),
             _ => (Vec::new(), Vec::new()),
         };
-        let start = game_exe.as_ref().and_then(|e| e.player_start(internal).ok()).map(|s| (Vec3::from(s.pos), s.yaw_radians()));
+        let start = game_exe.as_ref().and_then(|e| e.player_start(internal).ok()).map(|s| Start { pos: s.pos, facing: s.yaw_radians().to_degrees().rem_euclid(360.0) });
         let terrain = terrain::path_for(&path).and_then(|p| std::fs::read(p).ok()).and_then(|b| terrain::parse(&b).ok());
-        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new(), game: Some(game.to_owned()), guests: Guests::default(), layers: Vec::new(), terrain };
+        let source = Source { spawns, points, objects, internal, exe: game_exe, has_pickups: dat.is_some(), textures: Vec::new(), game: Some(game.to_owned()), guests: Guests::default(), layers: Vec::new(), terrain, start };
         let doc = match mod_dir {
             Some(d) => load_doc(d, number, &ngn)?,
             None => Doc::default(),
         };
-        let mut lvl = EditorLevel::from_parts(number, ngn, source, start, doc);
+        let mut lvl = EditorLevel::from_parts(number, ngn, source, doc);
         lvl.path = path;
         Ok(lvl)
     }
@@ -226,11 +228,11 @@ impl EditorLevel {
     /// Builds the level from data already loaded (the tests' way in): `points` are the list 63
     /// pickups, `objects` the level's special objects.
     pub fn from_lists(number: usize, ngn: ngn::Ngn, spawns: Vec<packets::Spawn>, points: Vec<PickupPoint>, objects: Vec<Option<Object>>, doc: Doc) -> EditorLevel {
-        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new(), game: None, guests: Guests::default(), layers: Vec::new(), terrain: None };
-        EditorLevel::from_parts(number, ngn, source, None, doc)
+        let source = Source { spawns, points, objects, internal: number, exe: None, has_pickups: true, textures: Vec::new(), game: None, guests: Guests::default(), layers: Vec::new(), terrain: None, start: None };
+        EditorLevel::from_parts(number, ngn, source, doc)
     }
 
-    fn from_parts(number: usize, ngn: ngn::Ngn, mut source: Source, start: Option<(Vec3, f32)>, doc: Doc) -> EditorLevel {
+    fn from_parts(number: usize, ngn: ngn::Ngn, mut source: Source, doc: Doc) -> EditorLevel {
         source.textures = ngn.textures.iter().map(|t| t.bmp.clone()).collect();
         source.layers = ngn.layers.clone();
         let specials = ngn.specials.iter().map(|s| ((s.layer, s.instance), s.id)).collect();
@@ -278,7 +280,7 @@ impl EditorLevel {
             spawns: Vec::new(),
             pickups: Vec::new(),
             specials,
-            start,
+            start: None,
             picks,
             outlines,
             geometry,
@@ -380,6 +382,21 @@ impl EditorLevel {
                 && let (Some(shape), tris) = piece_shape(&batches)
             {
                 self.picks.items.push(Pickable { target: Target::Instance { layer: 0, index }, shape });
+                self.outlines.push(tris);
+            }
+            scene::merge(&mut actors, batches);
+        }
+        self.start = self.doc.scene.start.or(self.source.start);
+        if let Some(s) = self.start
+            && let Some(buzz) = self.ngn.creatures.iter().find(|c| c.name.eq_ignore_ascii_case("BUZZ"))
+        {
+            // On the floor below, where the game puts him.
+            let p = Vec3::from(s.pos);
+            let feet = p + Vec3::Y * self.floor_gap(p).unwrap_or(0.0);
+            let yaw = s.facing.to_radians() + std::f32::consts::PI;
+            let batches = scene::creature_batches_scaled(&self.ngn, buzz, feet.to_array(), [0.0, yaw, 0.0], 1.0, None);
+            if let (Some((lo, hi)), (_, tris)) = (scene::bounds(&batches), piece_shape(&batches)) {
+                self.picks.items.push(Pickable { target: Target::Start, shape: Shape::Box { min: Vec3::from(lo), max: Vec3::from(hi) } });
                 self.outlines.push(tris);
             }
             scene::merge(&mut actors, batches);
@@ -611,54 +628,17 @@ impl EditorLevel {
         });
     }
 
-    pub fn remove_piece(&mut self, i: usize) {
-        let n = self.original_pieces();
-        self.edit(None, |d| match i.checked_sub(n) {
-            None => d.scene.piece_mut(i).remove = true,
-            Some(k) => {
-                if k < d.scene.new_pieces.len() {
-                    d.scene.new_pieces.remove(k);
-                }
-            }
-        });
-    }
-
     pub fn reset_piece(&mut self, i: usize) {
         self.edit(None, |d| d.scene.pieces.retain(|e| e.index != i));
-    }
-
-    /// A copy of piece `i` against its side, along its longer one: floors and walls carry on.
-    fn duplicate_piece(&mut self, i: usize) -> Option<Target> {
-        let at = self.piece(i)?;
-        let tris = self.outline(Target::Instance { layer: 0, index: i });
-        let lo = tris.iter().flatten().copied().reduce(Vec3::min)?;
-        let size = tris.iter().flatten().copied().reduce(Vec3::max)? - lo;
-        let mut pos = at.pos;
-        let axis = if size.x >= size.z { 0 } else { 2 };
-        pos[axis] += (size[axis] * 2.0).round() / 2.0;
-        let added = i.checked_sub(self.original_pieces()).map(|k| &self.doc.scene.new_pieces[k]);
-        let copy = added.map_or(i, |n| n.copy);
-        // Solid until told otherwise, but for markings lying on something else.
-        let solid = added.map_or_else(|| self.source.layers[0].instances[copy].flags & DECAL == 0 || self.piece_collides(copy), |n| n.solid);
-        self.edit(None, |d| d.scene.new_pieces.push(NewPiece { copy, pos, turn: at.turn, size: at.size, solid }));
-        Some(Target::Instance { layer: 0, index: self.original_pieces() + self.doc.scene.new_pieces.len() - 1 })
-    }
-
-    pub fn remove_spawn(&mut self, i: usize) {
-        let n = self.original_spawns();
-        self.edit(None, |d| match i.checked_sub(n) {
-            None => d.scene.spawn_mut(i).remove = true,
-            Some(k) => {
-                if k < d.scene.creatures.len() {
-                    d.scene.creatures.remove(k);
-                }
-            }
-        });
     }
 
     /// Drops every edit of original spawn `i`.
     pub fn reset_spawn(&mut self, i: usize) {
         self.edit(None, |d| d.scene.spawns.retain(|s| s.index != i));
+    }
+
+    fn first_added_pickup(&self) -> usize {
+        self.pickups.len() - self.doc.scene.new_pickups.len()
     }
 
     fn added_pickup(&self, i: usize) -> Option<usize> {
@@ -681,14 +661,163 @@ impl EditorLevel {
         });
     }
 
-    pub fn remove_pickup(&mut self, i: usize) {
-        let added = self.added_pickup(i);
-        self.edit(None, |d| match added {
-            None => d.scene.pickup_mut(i).remove = true,
-            Some(k) => {
-                d.scene.new_pickups.remove(k);
+    // ---- Buzz's start ----
+
+    pub fn set_start(&mut self, start: Start, key: Option<String>) {
+        self.edit(key, |d| d.scene.start = Some(start));
+    }
+
+    /// Back to the level's own.
+    pub fn reset_start(&mut self) {
+        self.edit(None, |d| d.scene.start = None);
+    }
+
+    // ---- Several at once ----
+
+    /// Where `target` is; None if it can't be moved.
+    pub fn position(&self, target: Target) -> Option<Vec3> {
+        match target {
+            Target::Spawn(i) => self.spawns.get(i).map(|s| Vec3::from(s.pos.map(|v| v as f32))),
+            Target::Pickup(i) => self.pickups.get(i).filter(|p| p.editable()).map(|p| Vec3::from(p.pos.map(|v| v as f32))),
+            Target::Instance { index, .. } => self.piece(index).map(|p| Vec3::from(p.pos)),
+            Target::Start => self.start.map(|s| Vec3::from(s.pos)),
+        }
+    }
+
+    /// Moves `targets` together, as one edit. Those that can't be moved stay.
+    pub fn move_all(&mut self, targets: &[Target], by: Vec3, key: Option<String>) {
+        let to: Vec<(Target, Vec3)> = targets.iter().filter_map(|&t| Some((t, self.position(t)? + by))).collect();
+        if to.is_empty() {
+            return;
+        }
+        let solid: Vec<bool> = to.iter().map(|(t, _)| matches!(t, Target::Instance { index, .. } if self.piece_solid(*index))).collect();
+        let (spawns, pieces, pickups) = (self.original_spawns(), self.original_pieces(), self.first_added_pickup());
+        let facing = self.start.map_or(0.0, |s| s.facing);
+        self.edit(key, |d| {
+            let s = &mut d.scene;
+            for ((target, pos), solid) in to.into_iter().zip(solid) {
+                let whole = pos.to_array().map(|v| v.round() as i32);
+                match target {
+                    Target::Spawn(i) if i < spawns => s.spawn_mut(i).pos = Some(whole),
+                    Target::Spawn(i) => s.creatures[i - spawns].pos = whole,
+                    Target::Pickup(i) if i < pickups => s.pickup_mut(i).pos = Some(whole),
+                    Target::Pickup(i) => s.new_pickups[i - pickups].pos = whole,
+                    Target::Instance { index, .. } if index < pieces => {
+                        let e = s.piece_mut(index);
+                        e.pos = Some(pos.to_array());
+                        e.solid = Some(solid);
+                    }
+                    Target::Instance { index, .. } => s.new_pieces[index - pieces].pos = pos.to_array(),
+                    Target::Start => s.start = Some(Start { pos: pos.to_array(), facing }),
+                }
             }
         });
+    }
+
+    /// Deletes `targets` as one edit, but for those that can't be.
+    pub fn remove_all(&mut self, targets: &[Target]) {
+        let mut gone: Vec<Target> = targets.iter().copied().filter(|&t| t != Target::Start && self.position(t).is_some()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        // The last first: the added ones after a deleted one shift.
+        gone.sort_by_key(|t| match *t {
+            Target::Spawn(i) | Target::Pickup(i) | Target::Instance { index: i, .. } => std::cmp::Reverse(i),
+            Target::Start => std::cmp::Reverse(0),
+        });
+        let (spawns, pieces, pickups) = (self.original_spawns(), self.original_pieces(), self.first_added_pickup());
+        self.edit(None, |d| {
+            let s = &mut d.scene;
+            for target in gone {
+                match target {
+                    Target::Spawn(i) if i < spawns => s.spawn_mut(i).remove = true,
+                    Target::Spawn(i) => drop(s.creatures.remove(i - spawns)),
+                    Target::Pickup(i) if i < pickups => s.pickup_mut(i).remove = true,
+                    Target::Pickup(i) => drop(s.new_pickups.remove(i - pickups)),
+                    Target::Instance { index, .. } if index < pieces => s.piece_mut(index).remove = true,
+                    Target::Instance { index, .. } => drop(s.new_pieces.remove(index - pieces)),
+                    Target::Start => {}
+                }
+            }
+        });
+    }
+
+    /// Copies of `targets` beside them, as one edit. Level pieces go against the originals' side,
+    /// along the longer one: floors and walls carry on.
+    pub fn duplicate_all(&mut self, targets: &[Target]) -> Vec<Target> {
+        let from: Vec<(Target, Vec3)> = targets.iter().filter(|&&t| self.can_duplicate(t)).filter_map(|&t| Some((t, self.place_of(t)?))).collect();
+        let pieces = from.iter().any(|(t, _)| matches!(t, Target::Instance { .. }));
+        let points: Vec<Vec3> = match pieces {
+            true => from.iter().flat_map(|(t, _)| self.outline(*t)).flatten().copied().collect(),
+            false => from.iter().map(|(_, p)| *p).collect(),
+        };
+        let Some((lo, hi)) = points.iter().copied().map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return Vec::new() };
+        let gap = if pieces { 0.0 } else { BESIDE as f32 };
+        let size = hi - lo;
+        let by = if size.x >= size.z { Vec3::X * (size.x + gap) } else { Vec3::Z * (size.z + gap) };
+        let by = (by * 2.0).round() / 2.0;
+
+        let (mut creatures, mut pickups, mut copies, mut made) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let scene = &self.doc.scene;
+        for (target, pos) in from {
+            let pos = pos + by;
+            let whole = pos.to_array().map(|v| v.round() as i32);
+            match target {
+                Target::Spawn(i) => {
+                    let s = &self.spawns[i];
+                    let added = i.checked_sub(self.original_spawns()).map(|k| &scene.creatures[k]);
+                    let like = match added {
+                        Some(c) => c.like,
+                        // Its own settings, unless it's another type now or one scripts look for.
+                        None => Some(i).filter(|&i| self.source.spawns[i].creature == s.creature && scenefile::stands_alone(&self.source.spawns[i])),
+                    };
+                    made.push(Target::Spawn(self.spawns.len() + creatures.len()));
+                    creatures.push(NewCreature { creature: self.creature_name(s.creature), pos: whole, facing: s.facing_degrees(), like, from: added.and_then(|c| c.from), size: Some(s.size).filter(|s| *s != 1.0) });
+                }
+                Target::Pickup(i) => {
+                    made.push(Target::Pickup(self.pickups.len() + pickups.len()));
+                    pickups.push(PickupPoint { pos: whole, id: self.pickups[i].id });
+                }
+                Target::Instance { index, .. } => {
+                    let Some(at) = self.piece(index) else { continue };
+                    let added = index.checked_sub(self.original_pieces()).map(|k| &scene.new_pieces[k]);
+                    let copy = added.map_or(index, |n| n.copy);
+                    // Solid until told otherwise, but for markings lying on something else.
+                    let solid = added.map_or_else(|| self.source.layers[0].instances[copy].flags & DECAL == 0 || self.piece_collides(copy), |n| n.solid);
+                    made.push(Target::Instance { layer: 0, index: self.original_pieces() + scene.new_pieces.len() + copies.len() });
+                    copies.push(NewPiece { copy, pos: pos.to_array(), turn: at.turn, size: at.size, solid });
+                }
+                Target::Start => {}
+            }
+        }
+        self.edit(None, |d| {
+            d.scene.creatures.extend(creatures);
+            d.scene.new_pickups.extend(pickups);
+            d.scene.new_pieces.extend(copies);
+        });
+        made
+    }
+
+    /// The creatures and pickups whose middle `inside` accepts and `eye` sees; if there are none,
+    /// the added pieces (so a box round creatures leaves the floor they stand on).
+    pub fn seen(&self, eye: Vec3, inside: impl Fn(Vec3) -> bool) -> Vec<Target> {
+        let first = self.original_pieces();
+        let items = self.picks.items.iter().zip(&self.outlines);
+        let mut found: Vec<Target> = items
+            .filter(|(p, tris)| !tris.is_empty() && self.position(p.target).is_some() && !matches!(p.target, Target::Start) && !matches!(p.target, Target::Instance { index, .. } if index < first))
+            .filter(|(p, tris)| {
+                let (lo, hi) = tris.iter().flatten().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+                let middle = (lo + hi) / 2.0;
+                let to = middle - eye;
+                let near = to.length() - (hi - lo).length() / 2.0;
+                inside(middle) && self.picks.pick_where(&Ray { origin: eye, dir: to.normalize_or_zero() }, |t| matches!(t, Target::Instance { .. }) && t != p.target).is_none_or(|h| h.t >= near)
+            })
+            .map(|(p, _)| p.target)
+            .collect();
+        if found.iter().any(|t| !matches!(t, Target::Instance { .. })) {
+            found.retain(|t| !matches!(t, Target::Instance { .. }));
+        }
+        found
     }
 
     // ---- Adding ----
@@ -753,32 +882,15 @@ impl EditorLevel {
             Target::Spawn(i) => self.spawns.get(i).is_some_and(|s| self.creature_types.iter().any(|(id, _)| *id == s.creature) || self.offers.iter().any(|o| o.id == s.creature)),
             Target::Pickup(i) => self.pickups.get(i).is_some_and(|p| self.pickup_types.iter().any(|(_, kind)| *kind == p.kind)),
             Target::Instance { index, .. } => self.piece(index).is_some(),
+            Target::Start => false,
         }
     }
 
-    /// A copy of `target` beside it.
-    pub fn duplicate(&mut self, target: Target) -> Option<Target> {
-        if !self.can_duplicate(target) {
-            return None;
-        }
-        let beside = |p: [i32; 3]| [p[0] + BESIDE, p[1], p[2]];
+    /// Where `target` is, for copying (which some that can't be moved allow).
+    fn place_of(&self, target: Target) -> Option<Vec3> {
         match target {
-            Target::Spawn(i) => {
-                let s = self.spawns[i].clone();
-                let added = i.checked_sub(self.original_spawns()).map(|k| &self.doc.scene.creatures[k]);
-                let from = added.and_then(|c| c.from);
-                let like = match added {
-                    Some(c) => c.like,
-                    // Its own settings, unless it's another type now or one scripts look for.
-                    None => Some(i).filter(|&i| self.source.spawns[i].creature == s.creature && scenefile::stands_alone(&self.source.spawns[i])),
-                };
-                self.add_creature(NewCreature { creature: self.creature_name(s.creature), pos: beside(s.pos), facing: s.facing_degrees(), like, from, size: Some(s.size).filter(|s| *s != 1.0) })
-            }
-            Target::Pickup(i) => {
-                let p = &self.pickups[i];
-                self.add_pickup(PickupPoint { pos: beside(p.pos), id: p.id })
-            }
-            Target::Instance { index, .. } => self.duplicate_piece(index),
+            Target::Pickup(i) => self.pickups.get(i).map(|p| Vec3::from(p.pos.map(|v| v as f32))),
+            t => self.position(t),
         }
     }
 
@@ -816,6 +928,7 @@ impl EditorLevel {
         let now = match target {
             Target::Spawn(i) => self.spawns.get(i)?.pos,
             Target::Pickup(i) => self.pickups.get(i)?.pos,
+            Target::Start => return Some((hit.point - Vec3::Y * 16.0).to_array().map(|v| v.round() as i32)),
             // Its base goes on the surface.
             Target::Instance { .. } => return Some(hit.point.to_array().map(|v| v.round() as i32)),
         };
@@ -948,6 +1061,10 @@ impl EditorLevel {
                 row("Id", format!("0x{:02X}", p.id));
                 row("Position", xyz(p.pos));
             }
+            Target::Start => {
+                row("Kind", "Where Buzz starts".into());
+                row("Source", if self.doc.scene.start.is_some() { "moved".into() } else { "toy2.exe".into() });
+            }
         }
         rows
     }
@@ -967,6 +1084,7 @@ impl EditorLevel {
                 format!("Spawn {i}: {}", self.creature_name(id))
             }
             Target::Pickup(i) => format!("Pickup {i}: {}", self.pickups.get(i).map_or("?", |p| p.kind.as_str())),
+            Target::Start => "Buzz's start".into(),
         }
     }
 
@@ -1110,10 +1228,10 @@ mod tests {
         lvl.set_spawn_pos(0, [2000, 0, 1000], None);
         assert_eq!(lvl.picks.pick(&ray_z(0.0, -MARKER)).unwrap().target, Target::Spawn(1), "spawn 0 moved out of the way");
         assert_eq!(lvl.picks.pick(&ray_z(2000.0, -MARKER)).unwrap().target, Target::Spawn(0));
-        lvl.remove_pickup(0);
+        lvl.remove_all(&[Target::Pickup(0)]);
         assert!(lvl.picks.pick(&ray_z(500.0, 0.0)).is_none(), "removed pickups can't be picked");
         assert!(lvl.pickups[0].removed && !lvl.pickups[1].removed, "indices don't shift");
-        lvl.remove_spawn(1);
+        lvl.remove_all(&[Target::Spawn(1)]);
         assert!(lvl.spawns[1].removed());
         assert!(lvl.picks.get(Target::Spawn(1)).is_none());
         assert!(lvl.dirty());
@@ -1177,9 +1295,9 @@ mod tests {
         assert_eq!(lvl.spawns[2].params[3], 4, "alive, like the level's own");
         lvl.set_spawn_facing(2, 90.0, None);
         lvl.set_spawn_pos(2, [1, 2, 3], None);
-        let d = lvl.duplicate(t).unwrap();
+        let d = lvl.duplicate_all(&[t]).pop().unwrap();
         assert_eq!((d, lvl.spawns[3].pos, lvl.spawns[3].params[2]), (Target::Spawn(3), [1 + BESIDE, 2, 3], 64));
-        lvl.remove_spawn(2);
+        lvl.remove_all(&[Target::Spawn(2)]);
         assert_eq!((lvl.spawns.len(), lvl.spawns[2].pos), (3, [1 + BESIDE, 2, 3]));
         while lvl.undo() {}
         assert_eq!(lvl.spawns.len(), 2);
@@ -1189,9 +1307,9 @@ mod tests {
         assert_eq!((p, lvl.pickups[2].pos[0], lvl.pickups[2].added), (Target::Pickup(2), 50, Some(0)));
         lvl.set_pickup_id(2, 2);
         lvl.set_pickup_pos(2, [9, 9, 9], None);
-        assert_eq!(lvl.duplicate(p), Some(Target::Pickup(3)));
+        assert_eq!(lvl.duplicate_all(&[p]).pop(), Some(Target::Pickup(3)));
         assert_eq!((lvl.pickups[3].id, lvl.pickups[3].pos), (2, [9 + BESIDE, 9, 9]));
-        lvl.remove_pickup(2);
+        lvl.remove_all(&[Target::Pickup(2)]);
         assert_eq!((lvl.pickups.len(), lvl.pickups[2].pos[0]), (3, 9 + BESIDE));
         let saved = Scene::parse(&lvl.doc.scene.to_toml()).unwrap();
         assert_eq!(saved, lvl.doc.scene);
@@ -1201,12 +1319,36 @@ mod tests {
     }
 
     #[test]
+    fn several_things_move_copy_and_delete_as_one_edit() {
+        let mut lvl = floored();
+        let all = [Target::Spawn(0), Target::Spawn(1), Target::Pickup(0)];
+        let before: Vec<Vec3> = all.iter().map(|t| lvl.position(*t).unwrap()).collect();
+        let by = Vec3::new(40.0, -10.0, 7.0);
+        lvl.move_all(&all, by, None);
+        assert!(all.iter().zip(&before).all(|(t, b)| lvl.position(*t) == Some(*b + by)));
+        let copies = lvl.duplicate_all(&all);
+        assert_eq!(copies.len(), 3);
+        let apart = lvl.position(copies[0]).unwrap() - lvl.position(all[0]).unwrap();
+        assert!(copies.iter().zip(&all).all(|(c, t)| lvl.position(*c).unwrap() - lvl.position(*t).unwrap() == apart));
+        // Copies among them: the others must not shift under it.
+        let more = lvl.duplicate_all(&copies);
+        let keep = lvl.position(more[0]);
+        lvl.remove_all(&copies);
+        assert_eq!((lvl.added(), lvl.position(copies[0])), ((2, 1, 0), keep));
+        for _ in 0..4 {
+            assert!(lvl.undo());
+        }
+        assert!(!lvl.can_undo() && lvl.doc.is_empty());
+        assert!(all.iter().zip(&before).all(|(t, b)| lvl.position(*t) == Some(*b)));
+    }
+
+    #[test]
     fn more_creatures_than_the_original_game_had_room_for() {
         let mut lvl = floored();
         for n in 0..100 {
             assert_eq!(lvl.add(New::Creature(9), &down(0.0, 0.0)), Some(Target::Spawn(2 + n)));
         }
-        assert_eq!(lvl.duplicate(Target::Spawn(101)), Some(Target::Spawn(102)));
+        assert_eq!(lvl.duplicate_all(&[Target::Spawn(101)]).pop(), Some(Target::Spawn(102)));
     }
 
     #[test]
@@ -1273,7 +1415,7 @@ mod tests {
         assert_eq!((lvl.spawns[i].creature, lvl.doc.scene.creatures[0].from), (id, Some(11)));
         assert!(lvl.ngn.textures.len() > textures && lvl.texture_version > 0);
         assert!(lvl.can_duplicate(Target::Spawn(i)));
-        lvl.duplicate(Target::Spawn(i)).unwrap();
+        lvl.duplicate_all(&[Target::Spawn(i)]).pop().unwrap();
         assert_eq!(lvl.spawns[i + 1].params, lvl.spawns[i].params);
         lvl.set_spawn_type(i + 1, "ZURG1");
         assert_eq!(lvl.doc.scene.creatures[1].from, None);
@@ -1300,7 +1442,7 @@ mod tests {
         let dir = create_editor_mod(&mods, "pieces").unwrap();
         let mut lvl = EditorLevel::load(&game, 2, Some(&dir)).unwrap();
         // The floor under Buzz's start.
-        let down = |lvl: &EditorLevel| lvl.picks.pick_where(&Ray { origin: lvl.start.unwrap().0 - Vec3::Y * 100.0, dir: Vec3::Y }, |t| matches!(t, Target::Instance { .. })).map(|h| h.target);
+        let down = |lvl: &EditorLevel| lvl.picks.pick_where(&Ray { origin: Vec3::from(lvl.start.unwrap().pos) - Vec3::Y * 100.0, dir: Vec3::Y }, |t| matches!(t, Target::Instance { .. })).map(|h| h.target);
         let Some(Target::Instance { index: floor, .. }) = down(&lvl) else { panic!() };
         assert!(lvl.piece_collides(floor));
         let (picks, first) = (lvl.picks.items.len(), lvl.original_pieces());
@@ -1310,7 +1452,7 @@ mod tests {
             (x().fold(f32::MAX, f32::min), x().fold(f32::MIN, f32::max))
         });
 
-        let copy = lvl.duplicate(Target::Instance { layer: 0, index: floor }).unwrap();
+        let copy = lvl.duplicate_all(&[Target::Instance { layer: 0, index: floor }]).pop().unwrap();
         assert_eq!(copy, Target::Instance { layer: 0, index: first });
         assert_eq!(lvl.picks.items.len(), picks + 1);
         assert!(lvl.piece_solid(first) && !lvl.outline(copy).is_empty());
@@ -1326,7 +1468,7 @@ mod tests {
         assert_eq!(lvl.doc.scene.pieces.len(), 1);
         lvl.set_piece(floor, was, true, None);
         assert!(lvl.doc.scene.pieces.is_empty());
-        lvl.remove_piece(floor);
+        lvl.remove_all(&[Target::Instance { layer: 0, index: floor }]);
         assert!(lvl.outline(Target::Instance { layer: 0, index: floor }).is_empty() && down(&lvl) != Some(Target::Instance { layer: 0, index: floor }));
 
         lvl.save(&dir).unwrap();

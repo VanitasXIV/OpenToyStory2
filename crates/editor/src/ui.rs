@@ -1,7 +1,8 @@
 //! The launcher's "Level Editor" tab: the editor's mod, the level, the 3D view and the inspector.
 //!
-//! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a
-//! left click selects what is under the cursor and Escape clears the selection. Delete removes
+//! In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, the mouse
+//! wheel zooms towards the cursor, Shift is faster, a left click selects what is under the cursor and Escape clears the selection. Ctrl+click adds to
+//! the selection; dragging a box selects the creatures and pickups in it (or added pieces). Delete removes
 //! the selection and Ctrl+D duplicates it; Ctrl+Z / Ctrl+Y undo and redo;
 //! Ctrl+S saves. The palette adds creatures and pickups: pick one, then click the floor.
 
@@ -9,14 +10,17 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use glam::{Vec2, Vec3};
+use ts2::scenefile::Start;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, game_to_world, world_to_game};
 use crate::level::{self, EditorLevel, New};
 use crate::pick::{Hit, Target};
 use crate::render::Renderer;
 
 /// World units a second.
 const FLY_SPEED: f32 = 6.0;
+/// World units per point of mouse wheel scroll (a notch is 40 points).
+const ZOOM_SPEED: f32 = 0.05;
 /// Radians a point of mouse drag.
 const LOOK_SPEED: f32 = 0.005;
 
@@ -26,6 +30,10 @@ struct Open {
     texture: Option<egui::TextureId>,
     cam: Camera,
     selected: Option<Hit>,
+    /// What else is selected, edited together with it.
+    also: Vec<Target>,
+    /// Where the box being dragged began.
+    boxing: Option<egui::Pos2>,
     /// The next left click in the view places the selection there.
     placing: bool,
     /// The next left click in the view adds this.
@@ -35,24 +43,54 @@ struct Open {
 impl Open {
     fn select(&mut self, target: Target) {
         self.selected = Some(Hit { target, t: 0.0, point: Vec3::ZERO, triangle: None, texture: None });
+        self.also.clear();
+    }
+
+    /// Selects all of `targets`, the first of them leading.
+    fn select_all(&mut self, targets: Vec<Target>) {
+        self.deselect();
+        let mut targets = targets.into_iter();
+        if let Some(t) = targets.next() {
+            self.select(t);
+            self.also = targets.collect();
+        }
+    }
+
+    fn deselect(&mut self) {
+        self.selected = None;
+        self.also.clear();
+    }
+
+    /// Everything selected, the leading one first.
+    fn targets(&self) -> Vec<Target> {
+        self.selected.iter().map(|h| h.target).chain(self.also.iter().copied()).collect()
+    }
+
+    /// Adds `hit` to the selection, or takes it out.
+    fn toggle(&mut self, hit: Hit) {
+        let mut all = self.targets();
+        match all.iter().position(|t| *t == hit.target) {
+            Some(i) => drop(all.remove(i)),
+            None => all.push(hit.target),
+        }
+        self.select_all(all);
     }
 
     fn duplicate(&mut self) {
-        if let Some(t) = self.selected.and_then(|h| self.level.duplicate(h.target)) {
-            self.select(t);
+        let made = self.level.duplicate_all(&self.targets());
+        if !made.is_empty() {
+            self.select_all(made);
         }
     }
 
     /// Deletes the selection, if it can be.
     fn delete(&mut self) {
-        match self.selected.map(|h| h.target) {
-            Some(Target::Spawn(i)) => self.level.remove_spawn(i),
-            Some(Target::Pickup(i)) if self.level.pickups.get(i).is_some_and(|p| p.editable()) => self.level.remove_pickup(i),
-            Some(Target::Instance { index, .. }) if self.level.piece(index).is_some() => self.level.remove_piece(index),
-            _ => return,
+        let before = self.level.doc.scene.clone();
+        self.level.remove_all(&self.targets());
+        if self.level.doc.scene != before {
+            // The next added one takes its index: don't select that.
+            self.deselect();
         }
-        // The next added one takes its index: don't select that.
-        self.selected = None;
     }
 
     /// Undoes or redoes. The selection is dropped if an added thing came or went, as the others
@@ -65,7 +103,7 @@ impl Open {
             self.level.redo();
         }
         if before != self.level.added() {
-            self.selected = None;
+            self.deselect();
         }
     }
 }
@@ -77,6 +115,14 @@ pub struct TabResponse {
     pub level_changed: bool,
     /// A mod was made (rescan the mods).
     pub mods_changed: bool,
+    /// Play this level from here, with the editor's mod (everything is saved).
+    pub play: Option<PlayHere>,
+}
+
+pub struct PlayHere {
+    pub level: usize,
+    pub mod_dir: Option<PathBuf>,
+    pub start: Start,
 }
 
 #[derive(Default)]
@@ -91,8 +137,8 @@ pub struct EditorTab {
 /// Where the camera starts: at the player's start, a little above head height (stepping back
 /// from it can put the camera behind a wall), else above the middle of the level, looking down.
 pub fn start_camera(level: &EditorLevel) -> Camera {
-    if let Some((pos, yaw)) = level.start {
-        let mut cam = Camera::behind(pos, yaw, 0.0, 2.0);
+    if let Some(s) = level.start {
+        let mut cam = Camera::behind(Vec3::from(s.pos), s.facing.to_radians(), 0.0, 2.0);
         cam.pitch = -0.15;
         return cam;
     }
@@ -116,8 +162,8 @@ fn folder_name(p: &Path) -> String {
 
 impl EditorTab {
     /// Draws the tab. `game` is the checked game folder, `mods_dir` the launcher's mods folder,
-    /// `level` the chosen level (kept in the launcher's settings).
-    pub fn ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, game: Option<&Path>, mods_dir: &Path, level: &mut usize) -> TabResponse {
+    /// `level` the chosen level (kept in the launcher's settings). `playing`: the game is running.
+    pub fn ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, game: Option<&Path>, mods_dir: &Path, level: &mut usize, playing: bool) -> TabResponse {
         let mut resp = TabResponse::default();
         let dirty = self.open.as_ref().is_some_and(|o| o.level.dirty());
         self.shortcuts(ui);
@@ -193,6 +239,13 @@ impl EditorTab {
                 if ui.add_enabled(o.level.can_redo(), egui::Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
                     o.step(false);
                 }
+                ui.separator();
+                let can_play = game.is_some() && !playing && (!dirty || self.mod_dir.is_some());
+                let play = ui.add_enabled(can_play, egui::Button::new("▶ Play from here"));
+                let play = play.on_hover_text("Saves, then starts the game with Buzz on the floor below the camera").on_disabled_hover_text("Close the game first; unsaved changes need a mod to save to");
+                if play.clicked() {
+                    resp.play = self.play_here();
+                }
             }
         });
         if let Some((ok, m)) = &self.message {
@@ -202,11 +255,16 @@ impl EditorTab {
         let Some(open) = self.open.as_mut() else {
             ui.add_space(12.0);
             ui.label("Pick a mod (or make one) and a level, then press Open. Without a mod you can look and select, but not save.");
-            ui.label("In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, Shift is faster, a left click selects, Escape clears.");
+            ui.label("In the view: right-drag looks round, W/A/S/D fly, Q/E go down and up, the mouse wheel zooms, Shift is faster, a left click selects (Ctrl: several, or drag a box), Escape clears.");
             return resp;
         };
         if let Some(h) = open.selected {
-            open.selected = open.level.still_there(h);
+            let there = |t: &Target| !open.level.outline(*t).is_empty();
+            open.also.retain(there);
+            if !there(&h.target) {
+                let rest = std::mem::take(&mut open.also);
+                open.select_all(rest);
+            }
         }
 
         egui::SidePanel::right("editor inspector").resizable(true).default_width(320.0).show_inside(ui, |ui| {
@@ -245,6 +303,16 @@ impl EditorTab {
         }
     }
 
+    /// Saves and says where to play from. None if saving failed.
+    fn play_here(&mut self) -> Option<PlayHere> {
+        if self.open.as_ref()?.level.dirty() {
+            self.save();
+        }
+        let o = self.open.as_ref().filter(|o| !o.level.dirty())?;
+        let start = Start { pos: world_to_game(o.cam.pos).to_array(), facing: o.cam.yaw.to_degrees().rem_euclid(360.0) };
+        Some(PlayHere { level: o.level.number, mod_dir: self.mod_dir.clone(), start })
+    }
+
     fn save(&mut self) {
         let (Some(o), Some(dir)) = (self.open.as_mut(), self.mod_dir.as_deref()) else { return };
         self.message = Some(match o.level.save(dir) {
@@ -272,7 +340,7 @@ impl EditorTab {
                     Some(o) if same => o.cam,
                     _ => start_camera(&level),
                 };
-                self.open = Some(Open { level, renderer: None, texture: None, cam, selected: None, placing: false, adding: None });
+                self.open = Some(Open { level, renderer: None, texture: None, cam, selected: None, also: Vec::new(), boxing: None, placing: false, adding: None });
                 self.message = None;
             }
             Err(e) => self.message = Some((false, e)),
@@ -299,6 +367,7 @@ fn level_name(number: usize) -> &'static str {
 /// What can be added to this level. Clicking one arms it; the next click in the view places it.
 fn palette(ui: &mut egui::Ui, open: &mut Open) {
     let lvl = &open.level;
+    let mut start = false;
     egui::CollapsingHeader::new("Add").default_open(true).show(ui, |ui| {
         ui.label("Creatures");
         ui.horizontal_wrapped(|ui| {
@@ -337,7 +406,13 @@ fn palette(ui: &mut egui::Ui, open: &mut Open) {
                 ui.weak("None in this level.");
             }
         });
+        start = lvl.start.is_some() && ui.button("Move Buzz's start").on_hover_text("Then left-click the floor in the view").clicked();
     });
+    if start {
+        open.select(Target::Start);
+        open.adding = None;
+        open.placing = true;
+    }
     ui.add_space(6.0);
 }
 
@@ -345,8 +420,9 @@ fn inspector(ui: &mut egui::Ui, open: &mut Open) {
     ui.heading("Selection");
     match open.selected {
         None => {
-            ui.label("Nothing selected. Left-click a level piece, a creature or a pickup.");
+            ui.label("Nothing selected. Left-click a level piece, a creature or a pickup. Ctrl+click or drag a box for several.");
         }
+        Some(_) if !open.also.is_empty() => several(ui, open),
         Some(hit) => {
             ui.label(egui::RichText::new(open.level.name(hit.target)).strong());
             egui::Grid::new("editor rows").num_columns(2).striped(true).show(ui, |ui| {
@@ -373,6 +449,37 @@ fn inspector(ui: &mut egui::Ui, open: &mut Open) {
 fn edit_controls(ui: &mut egui::Ui, open: &mut Open, hit: Hit) {
     let lvl = &mut open.level;
     match hit.target {
+        Target::Start => {
+            let Some(mut s) = lvl.start else { return };
+            ui.horizontal(|ui| {
+                ui.label("Position");
+                let mut pos = s.pos.map(|v| v.round() as i32);
+                let (changed, done) = xyz_editor(ui, &mut pos);
+                if changed {
+                    s.pos = pos.map(|v| v as f32);
+                    lvl.set_start(s, Some("start pos".into()));
+                }
+                if done {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Facing");
+                let r = ui.add(egui::DragValue::new(&mut s.facing).speed(1.0).range(0.0..=359.0).max_decimals(1).suffix("°"));
+                if r.changed() {
+                    lvl.set_start(s, Some("start facing".into()));
+                }
+                if r.drag_stopped() || r.lost_focus() {
+                    lvl.end_edit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view");
+                if open.level.doc.scene.start.is_some() && ui.button("Reset").on_hover_text("Back to the level's own start").clicked() {
+                    open.level.reset_start();
+                }
+            });
+        }
         Target::Spawn(i) => {
             let Some(s) = lvl.spawns.get(i).cloned() else { return };
             ui.label(egui::RichText::new("Edit").strong());
@@ -588,6 +695,46 @@ fn piece_controls(ui: &mut egui::Ui, open: &mut Open, target: Target, i: usize) 
     ui.add_space(6.0);
 }
 
+/// The panel for more than one thing selected.
+fn several(ui: &mut egui::Ui, open: &mut Open) {
+    let targets = open.targets();
+    let count = |f: fn(&Target) -> bool| targets.iter().filter(|t| f(t)).count();
+    let kinds = [
+        (count(|t| matches!(t, Target::Instance { .. })), "level pieces"),
+        (count(|t| matches!(t, Target::Spawn(_))), "creatures"),
+        (count(|t| matches!(t, Target::Pickup(_))), "pickups"),
+        (count(|t| matches!(t, Target::Start)), "Buzz's start"),
+    ];
+    ui.label(egui::RichText::new(format!("{} selected", targets.len())).strong());
+    ui.label(kinds.iter().filter(|k| k.0 > 0).map(|(n, what)| format!("{what}: {n}")).collect::<Vec<_>>().join(", "));
+    ui.add_space(6.0);
+    // The numbers are those of the first one that moves; the rest keep their places round it.
+    if let Some(at) = targets.iter().find_map(|t| open.level.position(*t)) {
+        ui.horizontal(|ui| {
+            ui.label("Position");
+            let was = at.to_array().map(|v| v.round() as i32);
+            let mut pos = was;
+            let (changed, done) = xyz_editor(ui, &mut pos);
+            if changed {
+                let by = Vec3::from([0, 1, 2].map(|k| (pos[k] - was[k]) as f32));
+                open.level.move_all(&targets, by, Some("several pos".into()));
+            }
+            if done {
+                open.level.end_edit();
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.toggle_value(&mut open.placing, "Place at click").on_hover_text("Then left-click the floor in the view; they keep their places round the first");
+        if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+            open.duplicate();
+        }
+        if ui.button("Delete").on_hover_text("Delete key").clicked() {
+            open.delete();
+        }
+    });
+}
+
 fn duplicate_and_delete(ui: &mut egui::Ui, open: &mut Open, target: Target) {
     let can = open.level.can_duplicate(target);
     if ui.add_enabled(can, egui::Button::new("Duplicate")).on_hover_text("Ctrl+D").on_disabled_hover_text("The level's scripts depend on this one").clicked() {
@@ -602,10 +749,20 @@ fn duplicate_and_delete(ui: &mut egui::Ui, open: &mut Open, target: Target) {
 fn changes(ui: &mut egui::Ui, open: &mut Open) {
     let scene = open.level.doc.scene.clone();
     let textures: Vec<String> = open.level.doc.textures.keys().cloned().collect();
-    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + scene.new_pickups.len() + scene.pieces.len() + scene.new_pieces.len() + textures.len();
+    let n = scene.spawns.len() + scene.pickups.len() + scene.creatures.len() + scene.new_pickups.len() + scene.pieces.len() + scene.new_pieces.len() + textures.len() + scene.start.is_some() as usize;
     egui::CollapsingHeader::new(format!("Changes ({n})")).default_open(true).show(ui, |ui| {
         if n == 0 {
             ui.weak("None yet.");
+        }
+        if scene.start.is_some() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Revert").clicked() {
+                    open.level.reset_start();
+                }
+                if ui.link("Buzz's start: moved").clicked() {
+                    open.select(Target::Start);
+                }
+            });
         }
         for s in &scene.spawns {
             let mut what = Vec::new();
@@ -696,6 +853,18 @@ fn changes(ui: &mut egui::Ui, open: &mut Open) {
     });
 }
 
+/// The mouse wheel moves the camera towards whatever is under the cursor, or away from it.
+fn zoom(ui: &egui::Ui, response: &egui::Response, cam: &mut Camera) {
+    let Some(at) = response.hover_pos() else { return };
+    // Shift turns the wheel's scroll sideways.
+    let (scroll, fast) = ui.input(|i| (i.smooth_scroll_delta.x + i.smooth_scroll_delta.y, if i.modifiers.shift { 4.0 } else { 1.0 }));
+    if scroll != 0.0 {
+        let (at, size) = (at - response.rect.min, response.rect.size());
+        let ray = cam.ray(Vec2::new(at.x, at.y), Vec2::new(size.x, size.y));
+        cam.pos += game_to_world(ray.dir).normalize() * scroll * ZOOM_SPEED * fast;
+    }
+}
+
 fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let Some(rs) = frame.wgpu_render_state() else {
@@ -710,6 +879,7 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
         let d = response.drag_delta();
         open.cam.look(d.x * LOOK_SPEED, -d.y * LOOK_SPEED);
     }
+    zoom(ui, &response, &mut open.cam);
     let mut moving = false;
     if response.hovered() && !ui.ctx().wants_keyboard_input() {
         let (dt, step, escape, delete) = ui.input(|i| {
@@ -723,7 +893,7 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
             moving = true;
         }
         if escape {
-            open.selected = None;
+            open.deselect();
             open.placing = false;
             open.adding = None;
         }
@@ -736,6 +906,7 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     if open.placing {
         open.adding = None;
     }
+    let adds = ui.input(|i| i.modifiers.command);
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
@@ -750,32 +921,56 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
                 }
             }
             (true, Some(target)) => {
-                if let Some(p) = open.level.drop_point(target, &ray) {
-                    match target {
-                        Target::Spawn(i) => open.level.set_spawn_pos(i, p, None),
-                        Target::Pickup(i) => open.level.set_pickup_pos(i, p, None),
-                        Target::Instance { index, .. } => {
-                            if let Some(at) = open.level.piece(index) {
-                                let solid = open.level.piece_solid(index);
-                                open.level.set_piece(index, ts2::pieces::Placing { pos: p.map(|v| v as f32), ..at }, solid, None);
-                            }
-                        }
-                    }
+                if let (Some(p), Some(now)) = (open.level.drop_point(target, &ray), open.level.position(target)) {
+                    let by = Vec3::from(p.map(|v| v as f32)) - now;
+                    open.level.move_all(&open.targets(), by, None);
                 }
                 open.placing = false;
             }
             _ => {
-                open.selected = open.level.picks.pick(&ray);
+                let hit = open.level.picks.pick(&ray);
                 open.placing = false;
+                match hit {
+                    Some(h) if adds => open.toggle(h),
+                    None if adds => {}
+                    _ => {
+                        open.deselect();
+                        open.selected = hit;
+                    }
+                }
             }
         }
+    }
+
+    // A box dragged round several things.
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        open.boxing = ui.input(|i| i.pointer.press_origin());
+    }
+    let dragged = open.boxing.zip(ui.input(|i| i.pointer.latest_pos())).map(|(a, b)| egui::Rect::from_two_pos(a, b));
+    if let Some(area) = dragged.filter(|_| response.drag_stopped_by(egui::PointerButton::Primary)) {
+        let view = open.cam.view_proj(rect.width() / rect.height());
+        let inside = |p: Vec3| {
+            let c = view * game_to_world(p).extend(1.0);
+            let at = rect.min + egui::vec2((c.x / c.w + 1.0) / 2.0 * rect.width(), (1.0 - c.y / c.w) / 2.0 * rect.height());
+            c.w > 0.0 && area.contains(at)
+        };
+        let mut all = if adds { open.targets() } else { Vec::new() };
+        for t in open.level.seen(world_to_game(open.cam.pos), inside) {
+            if !all.contains(&t) {
+                all.push(t);
+            }
+        }
+        open.select_all(all);
+    }
+    if !response.dragged_by(egui::PointerButton::Primary) {
+        open.boxing = None;
     }
 
     let renderer = open.renderer.get_or_insert_with(|| Renderer::new(&rs.device, &rs.queue, &open.level));
     renderer.sync(&rs.device, &rs.queue, &open.level);
     // The highlight follows the selection as it's edited.
-    let tris = open.selected.map_or(&[][..], |h| open.level.outline(h.target));
-    renderer.set_highlight(&rs.device, tris);
+    let tris: Vec<[Vec3; 3]> = open.selected.iter().map(|h| h.target).chain(open.also.iter().copied()).flat_map(|t| open.level.outline(t)).copied().collect();
+    renderer.set_highlight(&rs.device, &tris);
 
     if renderer.resize(&rs.device, px) {
         let target = renderer.target.as_ref().expect("resized");
@@ -788,6 +983,10 @@ fn viewport(ui: &mut egui::Ui, frame: &eframe::Frame, open: &mut Open) {
     renderer.render(&rs.device, &rs.queue, &open.cam);
     if let Some(id) = open.texture {
         ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    if let Some(area) = dragged.filter(|_| open.boxing.is_some()) {
+        let colour = egui::Color32::from_rgb(255, 220, 120);
+        ui.painter().rect(area.intersect(rect), 0.0, colour.gamma_multiply(0.1), egui::Stroke::new(1.0_f32, colour), egui::StrokeKind::Inside);
     }
     let hint = if open.adding.is_some() {
         "Click the floor to add it there (Escape cancels)"
@@ -834,6 +1033,38 @@ mod tests {
         panel(ctx, open, vec![button(false)]);
     }
 
+    /// Scrolling up over the view goes forwards, and down goes back to the same place.
+    #[test]
+    fn wheel_zooms() {
+        let ctx = egui::Context::default();
+        let mut cam = Camera { pos: Vec3::ZERO, yaw: 0.7, pitch: -0.2 };
+        let mut notch = |pos: egui::Pos2, y: f32| {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, y), modifiers: Default::default() };
+            let mut events = vec![egui::Event::PointerMoved(pos), wheel];
+            // The first frame places the view, and egui spreads a notch over several more.
+            for _ in 0..60 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), events: std::mem::take(&mut events), ..Default::default() }, |ctx| {
+                    egui::SidePanel::left("side").exact_width(100.0).show(ctx, |_| {});
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let (_, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+                        zoom(ui, &response, &mut cam);
+                    });
+                });
+            }
+            cam
+        };
+        let centre = egui::pos2(250.0, 150.0);
+        notch(centre, 0.0);
+        let near = notch(centre, 1.0);
+        assert!((near.pos.length() - 40.0 * ZOOM_SPEED).abs() < 0.1, "{near:?}");
+        assert!(near.pos.normalize().dot(near.forward()) > 0.99, "{near:?}");
+        assert!(notch(centre, -1.0).pos.length() < 0.1);
+        // Over the side panel, the wheel isn't the view's.
+        let before = notch(egui::pos2(20.0, 150.0), 0.0).pos;
+        assert_eq!(notch(egui::pos2(20.0, 150.0), 1.0).pos, before);
+    }
+
     /// With the user's game: a piece is copied, turned, made unsolid and deleted with the mouse.
     #[test]
     fn piece_controls_work() {
@@ -843,7 +1074,7 @@ mod tests {
         };
         let level = EditorLevel::load(&game, 14, None).unwrap();
         let cam = start_camera(&level);
-        let mut open = Open { level, renderer: None, texture: None, cam, selected: None, placing: false, adding: None };
+        let mut open = Open { level, renderer: None, texture: None, cam, selected: None, also: Vec::new(), boxing: None, placing: false, adding: None };
         let ctx = egui::Context::default();
         let i = (0..open.level.original_pieces()).find(|&i| open.level.piece(i).is_some() && open.level.piece_collides(i)).unwrap();
         open.select(Target::Instance { layer: 0, index: i });

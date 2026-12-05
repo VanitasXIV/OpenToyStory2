@@ -338,6 +338,10 @@ pub struct FrontEnd {
     pub options: Options,
     /// The keys on the controller page, row by row (set by the viewer).
     pub key_names: Vec<String>,
+    /// The controller's buttons beside them, and the hints while a controller is in use: the
+    /// names of its change, accept and cancel buttons (deviation).
+    pub pad_names: Vec<String>,
+    pub pad_hints: Option<[&'static str; 3]>,
     /// The sizes the graphics page offers, windowed and fullscreen (set by the viewer from
     /// the monitor; [0, 0] in the fullscreen list is the monitor's own size).
     pub display_sizes: [Vec<[u32; 2]>; 2],
@@ -383,6 +387,8 @@ impl FrontEnd {
             saves: None,
             options: Options::default(),
             key_names: Vec::new(),
+            pad_names: Vec::new(),
+            pad_hints: None,
             display_sizes: [Vec::new(), Vec::new()],
             option_screen: OptionScreen::default(),
             movies: None,
@@ -862,7 +868,7 @@ impl FrontEnd {
                     s.draw(&mut f);
                 }
             }
-            Screen::Options => self.option_screen.draw(&mut f, sprites, &self.options, &self.key_names),
+            Screen::Options => self.option_screen.draw(&mut f, sprites, &self.options, [&self.key_names, &self.pad_names], self.pad_hints),
             Screen::Movies => {
                 if let Some(m) = &self.movies {
                     m.draw(&mut f, sprites);
@@ -956,7 +962,7 @@ impl OptionScreen {
         OptionScreen { row: 1, y: OPTION_ROWS[1] << 8, ..Default::default() }
     }
 
-    fn draw(&self, f: &mut Frame, sprites: &[Option<SpriteDef>], o: &Options, keys: &[String]) {
+    fn draw(&self, f: &mut Frame, sprites: &[Option<SpriteDef>], o: &Options, names: [&[String]; 2], hints: Option<[&str; 3]>) {
         f.picture = Some(0x28);
         let q = &mut f.quads;
         let Some(page) = self.page else {
@@ -975,6 +981,11 @@ impl OptionScreen {
         match page {
             0 => {
                 small_text(q, sprites, 0x2E, "control configuration");
+                // Deviation: a second column for the controller, so the first two move left.
+                const COLUMNS: [i32; 2] = [0x84, 0xDA];
+                for (x, s) in COLUMNS.into_iter().zip(["key", "pad"]) {
+                    small_text_at(q, sprites, x, 0x3E, s);
+                }
                 for k in self.key_top..crate::controls::ACTIONS.len() {
                     let y = (k - self.key_top) as i32 * 0x10 + 0x50;
                     if y > 0x90 {
@@ -983,14 +994,24 @@ impl OptionScreen {
                     // The chosen row's name blinks, or its key while waiting for one.
                     let off = k == self.key_row && self.clock & 0x14 > 10;
                     if !off || self.key_wait {
-                        small_text_at(q, sprites, 0x96 - crate::controls::ACTIONS[k].0.len() as i32 * 6, y, crate::controls::ACTIONS[k].0);
+                        small_text_at(q, sprites, 0x7C - crate::controls::ACTIONS[k].0.len() as i32 * 6, y, crate::controls::ACTIONS[k].0);
                     }
                     if !off || !self.key_wait {
-                        let name = keys.get(k).map_or("", String::as_str);
-                        small_text_at(q, sprites, 0xA0, y, if name.is_empty() { "none" } else { name });
+                        for (x, names) in COLUMNS.into_iter().zip(names) {
+                            let name = names.get(k).map_or("", String::as_str);
+                            small_text_at(q, sprites, x, y, if name.is_empty() { "none" } else { name });
+                        }
                     }
                 }
-                if self.key_wait {
+                if let Some([change, accept, cancel]) = hints {
+                    if self.key_wait {
+                        small_text(q, sprites, 0xB2, "press desired button");
+                        small_text(q, sprites, 0xBA, &format!("{accept} to cancel"));
+                    } else {
+                        small_text(q, sprites, 0xB2, &format!("up down to select {change} to change"));
+                        small_text(q, sprites, 0xBA, &format!("{accept} to accept {cancel} to cancel"));
+                    }
+                } else if self.key_wait {
                     small_text(q, sprites, 0xB6, "press desired key");
                 } else {
                     small_text(q, sprites, 0xB2, "up down to select space to change");

@@ -22,6 +22,7 @@ fn shoot(mode: Mode, frames: &str) -> Option<PathBuf> {
         Mode::Original => "original".to_string(),
         Mode::Modded(_) => "modded".to_string(),
         Mode::LevelTester(n, _) => format!("level{n}"),
+        Mode::PlayFrom(n, _, _) => format!("play{n}"),
     };
     let shot = home.join(format!("{name}.png"));
     let _ = std::fs::remove_file(&shot);
@@ -50,4 +51,9 @@ fn modded_game_starts() {
 #[test]
 fn level_tester_starts() {
     shoot(Mode::LevelTester(4, vec![]), "30");
+}
+
+#[test]
+fn play_from_here_starts() {
+    shoot(Mode::PlayFrom(4, vec![], "12800,-500,960,90".into()), "30");
 }

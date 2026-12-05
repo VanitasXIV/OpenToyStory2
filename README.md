@@ -12,10 +12,10 @@ OpenToyStory2 is a free, fan-made remake of the engine behind the 1999 PC game *
 
 ## Download here (Windows only):
 
-[![Download for Windows](https://img.shields.io/badge/Download-Windows%20installer-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/opents2-project/OpenToyStory2/releases/download/v0.1.0/OpenToyStory2-0.1.0-setup.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20installer-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/opents2-project/OpenToyStory2/releases/download/v0.2.0/OpenToyStory2-0.2.0-setup.exe)
 [![Latest release](https://img.shields.io/github/v/release/opents2-project/OpenToyStory2?style=for-the-badge)](https://github.com/opents2-project/OpenToyStory2/releases/latest)
 
-**Antivirus warnings:** the installer isn't code-signed yet, so Windows SmartScreen may say it's from an unknown publisher, and a few antivirus scanners (for example on VirusTotal) may flag it. That's common for new, unsigned programs. The source code is all here, and you can check that your download is the file published here: in PowerShell, run `Get-FileHash .\OpenToyStory2-0.1.0-setup.exe`. For v0.1.0 the SHA-256 should be `32a8c9005e187ba7faf7be34def8324700d70da747e90ce41c46d908bb3383be`.
+**Antivirus warnings:** the installer isn't code-signed yet, so Windows SmartScreen may say it's from an unknown publisher, and a few antivirus scanners (for example on VirusTotal) may flag it. That's common for new, unsigned programs. The source code is all here, and you can check that your download is the file published here: in PowerShell, run `Get-FileHash .\OpenToyStory2-0.2.0-setup.exe`. For v0.2.0 the SHA-256 should be `6c9b7ea840b2c0147ad2f566b1c2d7aba389320fa2a5d1c08d084707b2e5f380`.
 
 ## Trailer:
 
@@ -63,6 +63,23 @@ Your settings and mods are kept in `%APPDATA%\OpenToyStory2` and your saves in `
 | M | Music on or off |
 | V | Switch between the original camera and a free camera |
 | F11 or Alt+Enter | Fullscreen on or off; the resolution and display mode are also under Options, Configure GFX |
+
+### Controller:
+
+| Xbox | PlayStation | What it does |
+|---|---|---|
+| Left stick or d-pad | Left stick or d-pad | Move; choose in menus |
+| A | Cross | Jump; press again in the air to double jump. Selects in menus |
+| B | Circle | Spin attack (hold to charge it up); in the air, stomp. Goes back in menus |
+| X | Square | Fire the wrist laser (hold to charge) |
+| LB | L1 | First person: look around with either stick |
+| RB | R1 | Lock on to a target in first person |
+| LT and RT | L2 and R2 | Turn Buzz on the spot, or the camera in passive camera mode |
+| Y | Triangle | Put the passive camera back behind Buzz |
+| Right stick | Right stick | Turn the camera in passive camera mode (pause menu, Camera Mode) |
+| Menu | Options | Pause menu |
+
+You can change the buttons, and the keyboard keys, under Options, Configure Controller.
 
 ## Mods:
 

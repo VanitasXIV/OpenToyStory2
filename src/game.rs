@@ -997,6 +997,32 @@ pub fn dpad_heading(dpad: u8, camera_to_buzz: i32) -> Option<i32> {
     (dpad & 0xF0 != 0).then(|| (TABLE[(dpad >> 4) as usize] + camera_to_buzz) & 0xFFF)
 }
 
+/// How far a controller's stick goes before it counts (0x414AF0): a third of the way.
+const STICK_DEAD: i32 = 0x2BC0;
+
+/// The d-pad bits the original gives a stick (0x414AF0); `stick` is ±0x8000, right and up
+/// positive.
+pub fn stick_bits([x, y]: [i32; 2]) -> u8 {
+    let mut bits = 0;
+    for (on, bit) in [(y > STICK_DEAD, pad::UP), (x > STICK_DEAD, pad::RIGHT), (y < -STICK_DEAD, pad::DOWN), (x < -STICK_DEAD, pad::LEFT)] {
+        bits |= if on { bit } else { 0 };
+    }
+    bits
+}
+
+/// 0x433F40 with a joystick (0x830C34 = 1): the direction Buzz heads for and how hard
+/// (0x4000 = full, reached with the stick all the way). An axis under 0x1800 counts as
+/// centred. The table the original bends the angle with (0x4F5AB4) is a straight line in this
+/// exe, so it isn't here. None inside the dead zone.
+pub fn stick_heading(stick: [i32; 2], camera_to_buzz: i32) -> Option<(i32, i32)> {
+    if stick_bits(stick) == 0 {
+        return None;
+    }
+    let [x, y] = stick.map(|v| if v.abs() < 0x1800 { 0.0 } else { v as f32 });
+    let strength = ((x / 2.0).hypot(y / 2.0) as i32).min(0x4000);
+    Some(((crate::boxes::angle12(x, y) + camera_to_buzz) & 0xFFF, strength))
+}
+
 /// Deviation (mod): first-person walking speed, as a share of his running top speed.
 const FP_WALK: f32 = 1.0;
 
@@ -1205,6 +1231,8 @@ pub struct Player {
     /// Deviation (mod): the Tin Man's bounce gait (`animation = "hop"`, mods/README.md):
     /// holding a direction on the ground makes a low hop on every landing. Off by default.
     pub hop_gait: bool,
+    /// Deviation (mod): a jump held while landing jumps again (`course`).
+    pub auto_hop: bool,
     /// Deviation (mod): the current jump is the gait's low hop, not a pressed jump.
     pub hop_low: bool,
     /// Deviation (mod): the low hop's launch speed (`HOP_VY` unless a mod's `hop_height` changes it).
@@ -1358,6 +1386,7 @@ impl Player {
             floating: false,
             rocket: 0,
             hop_gait: false,
+            auto_hop: false,
             hop_low: false,
             hop_vy: HOP_VY,
             touch_reach: 0,
@@ -1509,6 +1538,11 @@ impl Player {
 
     fn sound(&mut self, id: u16) {
         self.sounds.push(Sound { id, voice: false });
+    }
+
+    /// Deviation (mod): stops whatever he's doing, boots included.
+    pub fn stop_moves(&mut self) {
+        self.clear_moves();
     }
 
     /// 0x433ED0: whatever Buzz is doing stops (mantle, climb, zip line, spin, stomp, laser,
@@ -2453,6 +2487,9 @@ impl Player {
             (true, 1) => 0x400,
             _ => 0x40,
         };
+        if self.auto_hop && held && self.on_floor {
+            self.jump = JumpPhase::None;
+        }
         let vy = &mut self.vel[1];
         if !held {
             if self.on_floor {
@@ -4522,6 +4559,24 @@ mod power_tests {
 #[cfg(test)]
 mod edge_and_print_tests {
     use super::*;
+
+    #[test]
+    fn a_stick_under_a_third_does_nothing() {
+        assert_eq!(stick_heading([0x2BC0, 0], 0), None);
+        assert_eq!(stick_heading([0, -0x2BC0], 0), None);
+        assert_eq!(stick_bits([0x2C00, -0x2C00]), pad::RIGHT | pad::DOWN);
+    }
+
+    #[test]
+    fn a_stick_heads_anywhere_and_half_way_is_half_strength() {
+        assert_eq!(stick_heading([0, 0x8000], 0), Some((0, 0x4000)));
+        assert_eq!(stick_heading([0x4000, 0], 0x100), Some((0x500, 0x2000)));
+        // Full diagonals are capped, and agree with the d-pad's.
+        assert_eq!(stick_heading([0x8000, 0x8000], 0), Some((0x200, 0x4000)));
+        assert_eq!(dpad_heading(pad::UP | pad::RIGHT, 0), Some(0x200));
+        // A little off straight is straight (0x1800).
+        assert_eq!(stick_heading([0x1700, 0x8000], 0), Some((0, 0x4000)));
+    }
 
     /// A table top at y = 0, from z = 0 to 2000, its edge along z = 0, and a floor far below.
     fn table() -> World {

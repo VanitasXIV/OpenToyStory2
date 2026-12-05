@@ -59,6 +59,8 @@ The script words:
 | `play` | Puts Buzz at the level's start, as F does. |
 | `+Key` / `-Key` | Presses or lets go of a key (winit names: `KeyW`, `Space`, …). |
 | `+Fire` / `-Fire` | Presses or lets go of the left mouse button. |
+| `+Pad:A` / `-Pad:A` | Presses or lets go of a simulated controller's button: `A B X Y LB RB LT RT Start Up Down Left Right`. |
+| `stick:x,y` / `rstick:x,y` | Holds its left or right stick there (−1 to 1; right and up are positive). |
 | `tp:x,y,z[,facing]` | Puts Buzz at a point (level units). |
 | `?` | Prints Buzz's position. |
 | `victory` | Starts the level exit's "To infinity, and beyond!" where Buzz stands: the stance, then the flight. |

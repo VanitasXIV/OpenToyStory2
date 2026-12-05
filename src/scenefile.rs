@@ -37,6 +37,10 @@
 //! [[new_piece]]           # an added piece: a copy of an original one
 //! copy = 12
 //! pos = [0.0, 0.0, 0.0]
+//! [start]                 # where Buzz starts, instead of the level's own start
+//! pos = [0.0, 0.0, 0.0]   # he's put on the floor below this
+//! facing = 90.0
+//! [course]                # a timed course (`course`)
 //! ```
 //!
 //! An added (or retyped) creature needs the rest of its record: behaviour script, health, what
@@ -48,12 +52,13 @@
 //! working. Mods apply in load order, each to the result of the ones before.
 //!
 //! A mod's `textures/levelNN/<name>.png` replaces the `.ngn` texture of that name (any size: the
-//! UVs are 0â€“1).
+//! UVs are 0–1).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::course::Course;
 use crate::creatures::Record;
 use crate::formats::leveldat::PickupPoint;
 use crate::formats::packets::Spawn;
@@ -79,6 +84,33 @@ pub struct Scene {
     pub pieces: Vec<PieceEdit>,
     #[serde(default, rename = "new_piece", skip_serializing_if = "Vec::is_empty")]
     pub new_pieces: Vec<NewPiece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course: Option<Course>,
+}
+
+/// Where Buzz starts (level units, +Y down; degrees).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    pub pos: [f32; 3],
+    #[serde(default)]
+    pub facing: f32,
+}
+
+impl Start {
+    /// As the `--start x,y,z,facing` argument.
+    pub fn parse(word: &str) -> Option<Start> {
+        let v: Vec<f32> = word.split(',').map(|s| s.trim().parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+        let [x, y, z, facing] = v[..] else { return None };
+        Some(Start { pos: [x, y, z], facing })
+    }
+
+    /// On the floor below it. (The level's own starts prefer one above: `World::start_floor`.)
+    pub fn feet(&self, world: &crate::game::World) -> glam::Vec3 {
+        let p = glam::Vec3::from(self.pos);
+        world.floor_below(p.x, p.z, p.y - 32.0).map_or(p, |y| glam::Vec3::new(p.x, y - 8.0, p.z))
+    }
 }
 
 /// A changed level piece (see `pieces`).
@@ -268,7 +300,7 @@ impl Scene {
 
     pub fn is_empty(&self) -> bool {
         self.spawns.iter().all(SpawnEdit::is_empty) && self.pickups.iter().all(PickupEdit::is_empty) && self.creatures.is_empty() && self.new_pickups.is_empty()
-            && self.pieces.iter().all(PieceEdit::is_empty) && self.new_pieces.is_empty()
+            && self.pieces.iter().all(PieceEdit::is_empty) && self.new_pieces.is_empty() && self.start.is_none() && self.course.is_none()
     }
 
     /// Drops empty edits and merges duplicates (later fields win), sorted by index.
@@ -608,6 +640,8 @@ mod tests {
             new_pickups: vec![PickupPoint { pos: [7, 8, 9], id: 16 }],
             pieces: vec![PieceEdit { index: 4, pos: Some([1.5, 2.0, 3.0]), turn: Some(90.0), size: Some([2.0, 1.0, 1.0]), solid: Some(true), remove: false }],
             new_pieces: vec![NewPiece { copy: 4, pos: [0.5, 0.0, 0.0], turn: 0.0, size: [1.0; 3], solid: false }],
+            start: Some(Start { pos: [1.0, 2.0, 3.0], facing: 90.0 }),
+            course: Some(Course { fall: Some(500.0), finish: Some([4.0, 5.0, 6.0]), auto_hop: true }),
         }
     }
 

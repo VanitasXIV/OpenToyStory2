@@ -1,6 +1,7 @@
 //! Capture tools (deviation: tools, not in the original): input recordings that replay a play
 //! session exactly, and camera paths for scripted shots. See docs/capture.md.
 
+use super::gamepad;
 use glam::Vec3;
 use winit::keyboard::KeyCode;
 
@@ -15,6 +16,8 @@ pub enum Ev {
     Rmb(bool),
     /// Raw mouse motion.
     Move(f64, f64),
+    /// A controller's state, when it changes.
+    Pad(gamepad::State),
 }
 
 /// A play session's inputs, each stamped with the number of game ticks run before it arrived
@@ -58,6 +61,7 @@ impl InputLog {
                 Ev::Lmb(b) => format!("{t} lmb {}\n", *b as u8),
                 Ev::Rmb(b) => format!("{t} rmb {}\n", *b as u8),
                 Ev::Move(x, y) => format!("{t} move {x} {y}\n"),
+                Ev::Pad(p) => format!("{t} pad {} {} {} {} {}\n", p.buttons, p.left[0], p.left[1], p.right[0], p.right[1]),
             };
         }
         s
@@ -85,6 +89,11 @@ impl InputLog {
                         ("lmb", [b]) => Ev::Lmb(*b == "1"),
                         ("rmb", [b]) => Ev::Rmb(*b == "1"),
                         ("move", [x, y]) => Ev::Move(x.parse().map_err(|_| bad())?, y.parse().map_err(|_| bad())?),
+                        ("pad", [b, sticks @ ..]) => {
+                            let v: Vec<i32> = sticks.iter().filter_map(|v| v.parse().ok()).collect();
+                            let [lx, ly, rx, ry] = v[..] else { return Err(bad()) };
+                            Ev::Pad(gamepad::State { buttons: b.parse().map_err(|_| bad())?, left: [lx, ly], right: [rx, ry] })
+                        }
                         _ => return Err(bad()),
                     };
                     log.events.push((t, ev));
@@ -227,6 +236,17 @@ mod tests {
         assert_eq!(ticks, 40);
         assert_eq!(back.header("level"), Some("data/level02/level.ngn"));
         assert_eq!(back.events, vec![(0, Ev::Down(KeyCode::KeyW)), (5, Ev::Move(1.5, 1.0)), (9, Ev::Lmb(true)), (12, Ev::Up(KeyCode::KeyW))]);
+    }
+
+    #[test]
+    fn controller_recording_round_trips() {
+        let mut log = InputLog::default();
+        let s = gamepad::State { buttons: 0xC000, left: [-0x8000, 0x7F00], right: [0x100, 0] };
+        log.push(3, Ev::Pad(s));
+        log.push(4, Ev::Pad(gamepad::State::default()));
+        let (back, _) = InputLog::parse(&log.to_text(9)).unwrap();
+        assert_eq!(back.events, log.events);
+        assert!(InputLog::parse(&format!("{MAGIC}\n1 pad 5 0 0 0\n")).is_err());
     }
 
     #[test]

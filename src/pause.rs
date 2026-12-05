@@ -204,7 +204,7 @@ fn box_quads(q: &mut Vec<Quad>, sprites: &[Option<SpriteDef>], x: i32, y: i32, s
 }
 
 /// 0x401FB0 + 0x49B630: centred on x 0xA0 of 320, one half-size cell of sprite 0x14 every 8.
-fn text(q: &mut Vec<Quad>, sprites: &[Option<SpriteDef>], y: i32, s: &str, color: [u8; 3]) {
+pub fn text(q: &mut Vec<Quad>, sprites: &[Option<SpriteDef>], y: i32, s: &str, color: [u8; 3]) {
     let Some(Some(def)) = sprites.get(0x14) else { return };
     let mut x = 0xA0 - s.len() as i32 * 4;
     for c in s.bytes() {

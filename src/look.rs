@@ -35,6 +35,16 @@ pub struct Pad {
     /// Mouse motion this tick (12-bit angle units: turn, tilt down). Not in the original: a
     /// PC addition, applied straight to the view on top of the d-pad.
     pub mouse: [i32; 2],
+    /// A controller's stick (±0x8000), if that is what aims: how far it's pushed sets how fast
+    /// the view turns.
+    pub stick: Option<[i32; 2]>,
+}
+
+/// 0x4038E0: a stick's share of the full turning speed (0x100), by its square, so a little
+/// push aims finely.
+pub fn stick_share(v: i32) -> i32 {
+    let s = ((v as i64 * v as i64) >> 22) as i32;
+    if s < 9 { 0 } else { s }
 }
 
 /// Mouse movement (pixels, summed) that breaks a target lock.
@@ -260,11 +270,12 @@ impl FirstPerson {
             self.marker = m;
         }
         // Turning and tilting with a little acceleration.
-        let accel = |speed: &mut i32, neg: bool, pos: bool| {
+        let [side, tilt_by] = pad.stick.map_or([0x100; 2], |s| s.map(stick_share));
+        let accel = |speed: &mut i32, neg: bool, pos: bool, share: i32| {
             let (step, lim) = if neg {
-                (-1, -0x200)
+                (-1, -share * 2)
             } else if pos {
-                (1, 0x200)
+                (1, share * 2)
             } else {
                 (-speed.signum(), 0)
             };
@@ -273,8 +284,8 @@ impl FirstPerson {
                 *speed = lim;
             }
         };
-        accel(&mut self.yaw_speed, pad.dpad & crate::game::pad::LEFT != 0, pad.dpad & crate::game::pad::RIGHT != 0);
-        accel(&mut self.pitch_speed, pad.dpad & crate::game::pad::DOWN != 0, pad.dpad & crate::game::pad::UP != 0);
+        accel(&mut self.yaw_speed, pad.dpad & crate::game::pad::LEFT != 0, pad.dpad & crate::game::pad::RIGHT != 0, side);
+        accel(&mut self.pitch_speed, pad.dpad & crate::game::pad::DOWN != 0, pad.dpad & crate::game::pad::UP != 0, tilt_by);
         if !self.lock && pad.r1 {
             self.lock = true;
             self.drift = 0;

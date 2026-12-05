@@ -8,6 +8,8 @@ Each folder is a mod: a `mod.toml` that names assets from your own Toy Story 2 i
 | `first-person` | First-Person Mod: Buzz in first person (Q) as a shooter. W/A/S/D run at full speed (strafing), Space jumps and double jumps, and ledges, zip lines, poles, the mantle, the hook and the boots work without leaving it; the mouse aims with no smoothing. His arms and laser stay; no glass helmet or breathing. |
 | `play-as-zurg-robot` | Plays as one of Zurg's red spring robots (level 1's hopping enemy, ZURG1): hold a direction to bounce along; Space is Buzz's full jump and double jump. No laser. |
 | `play-as-tinman` | Plays as the level 1 boss at full size: hold a direction to bounce along in low hops; touching enemies knocks them out. Camera further back. No laser. |
+| `bunnyhop` | A rocket-boot course in the sky over Andy's Neighborhood (level 2): run into the boots, hold Space to keep hopping and steer from platform to platform. Falling puts you back at the start. The run is timed. |
+| `pit` | Elevator Hop (level 10): Buzz starts on a plank over a pit of 100 enemies, from six levels. Dying puts him back on the plank. |
 
 ## Trying one
 

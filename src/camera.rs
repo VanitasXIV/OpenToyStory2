@@ -85,6 +85,9 @@ pub struct Camera {
     prev_pad: u32,
     /// What the camera buttons have turned Buzz by, for the caller to apply.
     pub turn_buzz: i32,
+    /// Deviation: what a controller's right stick turns the passive camera by each tick (right
+    /// positive). The active camera follows Buzz by itself, so it does nothing there.
+    pub orbit: i32,
     /// Deviation (mod): the distance the camera eases back to (`DISTANCE` unless a play-as
     /// mod's `camera_distance` scales it for a bigger character).
     pub target_distance: i32,
@@ -96,7 +99,7 @@ impl Camera {
         let b = obj_pos(buzz);
         let f = buzz.facing;
         let pos = [b[0] + ((sin12(f - 0x800) * 4) * DISTANCE >> 9), b[1] - 0x3200, b[2] + ((sin12(f - 0x400) * 4) * DISTANCE >> 9)];
-        Camera { pos, height_target: b[1], height: b[1], yaw: f, pitch: REST_PITCH, distance: DISTANCE, look_yaw: f, look_pitch: 0, aim: [f as f32, 0.0], idle: 0, swing: 0, focus: None, ride: 0, whisker: 0, whisker_rate: 0, passive: false, pad: 0, prev_pad: 0, turn_buzz: 0, target_distance: DISTANCE }
+        Camera { pos, height_target: b[1], height: b[1], yaw: f, pitch: REST_PITCH, distance: DISTANCE, look_yaw: f, look_pitch: 0, aim: [f as f32, 0.0], idle: 0, swing: 0, focus: None, ride: 0, whisker: 0, whisker_rate: 0, passive: false, pad: 0, prev_pad: 0, orbit: 0, turn_buzz: 0, target_distance: DISTANCE }
     }
 
     /// One game tick.
@@ -160,7 +163,7 @@ impl Camera {
                 }
             }
             if self.passive {
-                let v = if right { -0x10 } else if left { 0x10 } else { 0 };
+                let v = if right { -0x10 } else if left { 0x10 } else { self.orbit };
                 if v != 0 {
                     self.idle = 0x42;
                     self.yaw += v;
@@ -203,6 +206,9 @@ impl Camera {
                 }
                 if right && self.whisker & 10 == 0 {
                     v = -0x10;
+                }
+                if !left && !right && self.whisker & (if self.orbit > 0 { 9 } else { 10 }) == 0 {
+                    v = self.orbit;
                 }
                 self.yaw += v;
                 if fresh & 0x1000 != 0 {
@@ -507,6 +513,27 @@ mod mode_tests {
         p.coyote = 6;
         let c = Camera::new(&p);
         (p, world, c)
+    }
+
+    /// Deviation: the right stick turns the passive camera, standing or running, and does
+    /// nothing to the active one.
+    #[test]
+    fn the_right_stick_turns_only_the_passive_camera() {
+        for running in [false, true] {
+            let turned = |passive: bool, orbit: i32| {
+                let (mut p, w, mut c) = standing();
+                c.passive = passive;
+                p.vel[2] = if running { 0x400 } else { 0 };
+                c.orbit = orbit;
+                for _ in 0..20 {
+                    c.tick(&p, &w);
+                }
+                (c.yaw, c.pos)
+            };
+            let start = standing().2.yaw;
+            assert_eq!(diff12(turned(true, 0x10).0, start), 0x140, "running {running}");
+            assert_eq!(turned(false, 0x10), turned(false, 0), "running {running}");
+        }
     }
 
     /// 0x4045E0, bit 0x40 clear: the camera buttons orbit it; it stays where it's put.
