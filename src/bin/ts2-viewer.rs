@@ -818,10 +818,6 @@ struct Viewer {
     anims: Vec<Vec<anim::Animation>>,
     gfx: Option<Gfx>,
     cam: Camera,
-    /// The rocket boots were running last frame (their flames go when they stop).
-    rocket_on: bool,
-    /// The level's rain, if it has any (`Script::rain`).
-    rain: Option<ts2::rain::Rain>,
     /// Drawing between ticks (the game runs at 60 ticks a second; a faster display would
     /// otherwise show each tick for an uneven 2 or 3 frames, so steady motion judders).
     interp: Interp,
@@ -1983,74 +1979,16 @@ impl Viewer {
                 let bullets = weapon.is_some_and(|w| w.spec.shot == ts2::modding::ShotStyle::Bullet);
                 self.play.shots_frame(Vec3::from(cam_game), Vec3::new(f.x, -f.y, -f.z), muzzle, bullets);
             }
-            let player = self.play.player.as_mut().expect("Buzz is in play");
-            if std::mem::take(&mut player.rocket_lit) {
-                self.play.particles
-                    .rocket_flames(player.pos_obj(), player.rocket);
-            }
-            if player.rocket == 0 && std::mem::replace(&mut self.rocket_on, false) {
-                self.play.particles.end_rocket_flames();
-            }
-            self.rocket_on |= player.rocket > 0;
-            self.play.particles.buzz_vel = player.vel;
-            self.play.particles.camera = cam_game.map(|v| (v * 32.0) as i32);
-            for _ in 0..ticks {
-                if let Some(cr) = self.play.creatures.as_ref() {
-                    self.play.particles.aims = cr.aims();
-                }
-                self.play.particles
-                    .tick(&self.play.world, (player.pos_obj(), player.facing));
-                if let Some(sprite) = self.play.script.as_ref().and_then(|l| l.rain) {
-                    let rain = self
-                        .rain
-                        .get_or_insert_with(|| ts2::rain::Rain::new(sprite));
-                    let f = self.cam.forward();
-                    let yaw = ts2::boxes::angle12(f.x, -f.z);
-                    let water = (player.water.0 != 0).then_some(player.water.1);
-                    let cam = self.play.particles.camera;
-                    rain.tick(
-                        &self.play.world,
-                        &mut self.play.particles,
-                        cam,
-                        yaw,
-                        player.vel[1],
-                        water,
-                    );
-                }
-                self.play.rewards
-                    .tick(self.play.particles.camera, &mut self.play.particles);
-                if let Some(b) = self.play.boxes.as_mut() {
-                    for k in b.put_out.drain(..) {
-                        self.play.rewards.put_out(k, 0, &mut self.play.particles);
-                    }
-                }
-                if let Some(l) = self.play.script.as_mut() {
-                    for (k, g) in l.put_out.drain(..) {
-                        self.play.rewards.put_out(k, g, &mut self.play.particles);
-                    }
-                    for t in l.pop.drain(..) {
-                        for p in self.play.particles.slots.iter_mut().filter(|p| p.life > 0 && p.typ == t) {
-                            p.life = 1;
-                        }
-                    }
-                    if let Some(pk) = self.play.pickups.as_mut() {
-                        if std::mem::take(&mut l.collect_reset) {
-                            pk.collectables = 0;
-                        }
-                        if let Some(shown) = l.show_collectables.take() {
-                            pk.show_collectables(shown);
-                        }
-                        l.collected = pk.collectables;
-                    }
-                    for (i, shown) in l.pickups.drain(..) {
-                        if let Some(pk) = self.play.pickups.as_mut() {
-                            pk.show_item(i, shown);
-                        }
-                    }
-                }
-                self.play.particles.touch(player.pos_obj(), player.spin > 0x14 || player.super_spinning());
-                self.play.lasers.tick();
-                let coins = self.play.pickups.as_ref().map_or(0, |p| p.coins);
+            // Buzz's rocket flames, then each tick the particles, the rain, the rewards, the
+            // pickups put out or shown, the particles Buzz touches and the beams' lives; the
+            // HUD after each tick.
+            let yaw = {
+                let f = self.cam.forward();
+                ts2::boxes::angle12(f.x, -f.z)
+            };
+            self.play.effects_frame(ticks, cam_game, yaw, |p| {
+                let player = p.player.as_ref().expect("Buzz is in play");
+                let coins = p.pickups.as_ref().map_or(0, |p| p.coins);
                 let now = [player.lives, player.health, coins];
                 for (k, el) in [ts2::hud::LIVES, ts2::hud::HEALTH, ts2::hud::COINS].into_iter().enumerate() {
                     if now[k] != self.hud_last[k] {
@@ -2068,12 +2006,12 @@ impl Viewer {
                     power: player.power,
                     discs: player.disc_ammo,
                     hooks: player.hook_ammo,
-                    sheep: self.play.creatures.as_ref().map_or(0, |c| c.sheep),
-                    race: self.play.script.as_ref().map_or(0, |l| l.race),
-                    laps: self.play.script.as_ref().map_or(0, |l| l.laps),
-                    boss: self.play.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| self.play.creatures.as_ref().map_or(0, |c| c.boss.bar)),
-                    boss_on: self.play.script.as_ref().is_some_and(|l| l.boss_hud),
-                    collected: challenge_count(self.play.script.as_deref(), self.play.pickups.as_ref()),
+                    sheep: p.creatures.as_ref().map_or(0, |c| c.sheep),
+                    race: p.script.as_ref().map_or(0, |l| l.race),
+                    laps: p.script.as_ref().map_or(0, |l| l.laps),
+                    boss: p.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| p.creatures.as_ref().map_or(0, |c| c.boss.bar)),
+                    boss_on: p.script.as_ref().is_some_and(|l| l.boss_hud),
+                    collected: challenge_count(p.script.as_deref(), p.pickups.as_ref()),
                 };
                 self.hud_state.tick(&hud_status);
                 // 0x49FD40: the countdown's tick (owned sound 0x5E, fixed volumes).
@@ -2085,7 +2023,7 @@ impl Viewer {
                 // 0x49EAC0: the miniboss theme while the boss bar shows, the race theme while
                 // the laps show with a race on (0x52F2F8 ≥ 2), else the level's own.
                 if let Some(level_track) = self.level_track.filter(|_| self.theme_events) {
-                    let race = self.play.script.as_ref().map_or(0, |l| l.race);
+                    let race = p.script.as_ref().map_or(0, |l| l.race);
                     let want = ts2::music::theme(level_track, self.hud_state.showing(ts2::hud::BOSS), self.hud_state.showing(ts2::hud::LAPS), race);
                     if self.music_track != Some(want)
                         && let (Some(a), Some(game)) = (self.audio.as_mut(), self.game_dir.as_ref())
@@ -2094,7 +2032,7 @@ impl Viewer {
                         play_music(a, game, want);
                     }
                 }
-            }
+            });
             // Creatures (0x4086F0) near the camera, and the level script's creature steps.
             let mut out = Vec::new();
             let talk = ts2::play::Talk { jump: &mut self.talk_jump, square: &mut self.talk_square };
@@ -2679,6 +2617,7 @@ impl Viewer {
             );
             // Only on a level that rains (a level change keeps the old drops otherwise).
             if let Some(rain) = self
+                .play
                 .rain
                 .as_ref()
                 .filter(|_| !gfx.isolate)
@@ -4740,8 +4679,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
             pitch: 0.0,
         },
         interp: Interp::default(),
-        rocket_on: false,
-        rain: None,
         use_orig_cam: true,
         keys: Default::default(),
         pad: Default::default(),

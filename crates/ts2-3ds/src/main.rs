@@ -48,9 +48,22 @@ fn main() {
         }
     };
     let exe = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok());
-    // The laser beam's sprite sheet joins the textures uploaded.
+    // The laser beam's sprite sheet and the particles' (the exe's sprite table) join the
+    // textures uploaded.
     let beam_sprite = exe.as_ref().and_then(|e| ts2::laser::beam_sprite(e, &ngn));
-    let level = level::build(&ngn, beam_sprite.map(|b| b.0).as_slice());
+    let sprites = exe.as_ref().map(|e| ts2::hud::sprite_table(e, LEVEL)).unwrap_or_default();
+    // A sprite's texture slot `n` is the level's `texNN`, with its size.
+    let mut slots = std::collections::HashMap::new();
+    for slot in sprites.iter().flatten().map(|d| d.texture) {
+        let name = format!("tex{slot:02}");
+        if let Some(i) = ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name))
+            && let Some((w, h, _)) = ngn.textures[i].dimensions()
+        {
+            slots.insert(slot, (i, [(w as f32).abs(), (h as f32).abs()]));
+        }
+    }
+    let extra: Vec<usize> = beam_sprite.map(|b| b.0).into_iter().chain(slots.values().map(|t| t.0)).collect();
+    let level = level::build(&ngn, &extra);
     let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
     drop((ngn, exe));
     for n in notes {
@@ -172,10 +185,8 @@ fn main() {
             }
             let f = cam.forward();
             game.shots_frame(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), glam29::Vec3::new(f.x, -f.y, -f.z), None, false);
-            // The beams fade tick by tick. (The impacts' particles aren't drawn here yet.)
-            for _ in 0..frame.ticks {
-                game.lasers.tick();
-            }
+            // Each tick: particles, rain, rewards, pickups put out, the beams' lives.
+            game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |_| {});
         }
 
         let projection: Matrix4 = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 }).into();
@@ -213,6 +224,20 @@ fn main() {
             let mut info = buffer::Info::new();
             info.add(buffer::Buffer::new(&v), attrs.permutation()).unwrap();
             bb_draws.push((Set::Near, b.texture, b.blend, info));
+        }
+        // Particles (0x445980): impacts, sparks, smoke, sparkles; facing the camera.
+        {
+            let f = cam.forward();
+            let r = f.cross(glam29::Vec3::Y).normalize_or_zero();
+            let u = r.cross(f).normalize_or_zero();
+            let texture = |slot: i16| slots.get(&slot).copied();
+            for b in game.particles.batches(&sprites, &texture, glam29::Vec3::from(to_game(r)), glam29::Vec3::from(to_game(u))) {
+                for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
+                    let mut info = buffer::Info::new();
+                    info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
+                    bb_draws.push((Set::Near, b.texture, b.blend, info));
+                }
+            }
         }
 
         instance.render_frame_with(|mut frame| {

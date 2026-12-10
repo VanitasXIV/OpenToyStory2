@@ -41,6 +41,10 @@ pub struct Play {
     /// First person (0x4038E0), with the level's hook points (level.dat list 59) settled on
     /// their floors for the grappling hook.
     pub look: crate::look::FirstPerson,
+    /// The level's rain, if it has any (`Script::rain`), started by its first tick.
+    pub rain: Option<crate::rain::Rain>,
+    /// The rocket boots were running last frame (their flames go when they stop).
+    pub rocket_on: bool,
 }
 
 /// What a step of play wants from the front end, in the order it happened.
@@ -216,6 +220,8 @@ impl Play {
             lights,
             ticks_run: 0,
             look,
+            rain: None,
+            rocket_on: false,
         };
         // The first-person helmet and arms only show in first person.
         for id in crate::look::MODEL {
@@ -399,6 +405,81 @@ impl Play {
             if let Some(k) = self.particles.spawn(at, t, m) {
                 self.particles.slots[k].angle = angle & 0xFFF;
             }
+        }
+    }
+
+    /// The rest of a frame's ticks after Buzz and his shots: Buzz's rocket flames, then each
+    /// tick the particles, the level's rain, the rewards, the pickups the boxes and the
+    /// script put out or show, the particles Buzz touches and the laser beams' lives.
+    /// `camera` is the camera's place in game units and `yaw` its heading (rain falls in front
+    /// of it). `each_tick` runs after every tick (the desktop's HUD).
+    pub fn effects_frame(&mut self, ticks: u32, camera: [f32; 3], yaw: i32, mut each_tick: impl FnMut(&Play)) {
+        let Some(player) = self.player.as_mut() else { return };
+        if std::mem::take(&mut player.rocket_lit) {
+            self.particles.rocket_flames(player.pos_obj(), player.rocket);
+        }
+        if player.rocket == 0 && std::mem::replace(&mut self.rocket_on, false) {
+            self.particles.end_rocket_flames();
+        }
+        self.rocket_on |= player.rocket > 0;
+        self.particles.buzz_vel = player.vel;
+        self.particles.camera = camera.map(|v| (v * 32.0) as i32);
+        for _ in 0..ticks {
+            let player = self.player.as_ref().expect("Buzz is in play");
+            if let Some(cr) = self.creatures.as_ref() {
+                self.particles.aims = cr.aims();
+            }
+            self.particles
+                .tick(&self.world, (player.pos_obj(), player.facing));
+            if let Some(sprite) = self.script.as_ref().and_then(|l| l.rain) {
+                let rain = self
+                    .rain
+                    .get_or_insert_with(|| crate::rain::Rain::new(sprite));
+                let water = (player.water.0 != 0).then_some(player.water.1);
+                let cam = self.particles.camera;
+                rain.tick(
+                    &self.world,
+                    &mut self.particles,
+                    cam,
+                    yaw,
+                    player.vel[1],
+                    water,
+                );
+            }
+            self.rewards
+                .tick(self.particles.camera, &mut self.particles);
+            if let Some(b) = self.boxes.as_mut() {
+                for k in b.put_out.drain(..) {
+                    self.rewards.put_out(k, 0, &mut self.particles);
+                }
+            }
+            if let Some(l) = self.script.as_mut() {
+                for (k, g) in l.put_out.drain(..) {
+                    self.rewards.put_out(k, g, &mut self.particles);
+                }
+                for t in l.pop.drain(..) {
+                    for p in self.particles.slots.iter_mut().filter(|p| p.life > 0 && p.typ == t) {
+                        p.life = 1;
+                    }
+                }
+                if let Some(pk) = self.pickups.as_mut() {
+                    if std::mem::take(&mut l.collect_reset) {
+                        pk.collectables = 0;
+                    }
+                    if let Some(shown) = l.show_collectables.take() {
+                        pk.show_collectables(shown);
+                    }
+                    l.collected = pk.collectables;
+                }
+                for (i, shown) in l.pickups.drain(..) {
+                    if let Some(pk) = self.pickups.as_mut() {
+                        pk.show_item(i, shown);
+                    }
+                }
+            }
+            self.particles.touch(player.pos_obj(), player.spin > 0x14 || player.super_spinning());
+            self.lasers.tick();
+            each_tick(self);
         }
     }
 
