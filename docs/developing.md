@@ -128,6 +128,13 @@ The launcher:
 cargo run --release --bin opents2
 ```
 
+The engine library needs none of the desktop crates (wgpu, winit, rodio, gilrs, pollster): they sit behind the default `desktop` feature, which `ts2-viewer` requires. To check that the library still builds for other platforms, for example 32-bit ARM:
+
+```bash
+rustup target add armv7-unknown-linux-gnueabihf
+cargo check -p ts2 --lib --no-default-features --target armv7-unknown-linux-gnueabihf
+```
+
 ### Building the installer
 
 Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`):
@@ -173,6 +180,8 @@ src/
   hud.rs, dialog.rs, cutscene.rs
   audio.rs, music.rs, fmv.rs
   scene.rs, specials.rs, shadows.rs, flares.rs, lights.rs, texanim.rs, rain.rs
+  view.rs             what a front end draws, without a graphics API: camera, level batch
+                      lists, room culling, specials in view, drawing between ticks
   modding.rs          mod.toml: [play_as], [first_person], [skate]
   exit_pose.rs        the level exit's "To infinity and beyond" pose
   bin/ts2-viewer.rs   the game: wgpu renderer, winit window, rodio audio, input, glue

@@ -56,5 +56,6 @@ pub mod shadows;
 pub mod script;
 pub mod specials;
 pub mod texanim;
+pub mod view;
 
 pub mod music;
