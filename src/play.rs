@@ -1,6 +1,9 @@
 //! The game being played: Buzz, the level and everything in it that moves, as one value a
-//! front end owns and steps. The desktop viewer still runs the tick itself; its steps move in
-//! here a piece at a time (roadmap 0.4), so that other front ends (the 3DS) can play too.
+//! front end owns and steps. The desktop viewer still runs most of the tick itself; its steps
+//! move in here a piece at a time (roadmap 0.4), so that other front ends (the 3DS) can play
+//! too. What a step wants heard or drawn differently comes back as events, in order.
+
+use glam::Vec3;
 
 /// What a level's play keeps between ticks.
 pub struct Play {
@@ -35,4 +38,215 @@ pub struct Play {
     pub lights: crate::lights::Lights,
     /// Game ticks since Buzz was put in the level.
     pub ticks_run: u64,
+}
+
+/// What a step of play wants from the front end, in the order it happened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// A flat (non-positional) sound.
+    Flat(u16),
+    /// A voice line from Buzz.
+    Voice(u16),
+    /// A sound-bank slot at a volume, from `at` (object units).
+    Slot { slot: u16, volume: i32, at: [i32; 3] },
+    /// Mr Potato Head (creature 9) without (`hidden`) or with his part `part` again.
+    PotatoPart { part: i32, hidden: bool },
+}
+
+/// The presses a conversation reads on its first tick of a frame.
+pub struct Talk<'a> {
+    pub jump: &'a mut bool,
+    pub square: &'a mut bool,
+}
+
+impl Play {
+    /// `ticks` ticks of the creatures near the camera (0x4086F0) and the level script's
+    /// creature steps, conversations and what they hand over: particles, beams, hurts, token
+    /// reveals, gates, deaths. `camera` is in game units; `before_last` gets the creatures'
+    /// positions before the last tick (for drawing between ticks).
+    pub fn creatures_frame(&mut self, ticks: u32, camera: [f32; 3], talk: Talk, before_last: &mut Vec<[i32; 3]>, out: &mut Vec<Out>) {
+        let (Some(cr), Some(player)) = (self.creatures.as_mut(), self.player.as_mut()) else { return };
+        let cam_obj = camera.map(|v| (v * 32.0) as i32);
+        cr.discs_out = player.disc_ammo != 0 && self.particles.discs_in_flight() > 0;
+        cr.buzz_firing = player.laser != 0;
+        cr.flares.clear();
+        for k in 0..ticks {
+            if k + 1 == ticks {
+                *before_last = cr.slots.iter().map(|c| c.pos).collect();
+            }
+            cr.tick(&self.world, cam_obj, player.pos_obj());
+            cr.contact(player);
+        }
+        for r in cr.particles.drain(..) {
+            self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
+        }
+        for (r, life) in cr.lasting.drain(..) {
+            if let Some(k) = self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ) {
+                self.particles.slots[k].life = life;
+            }
+        }
+        // Routines that hurt Buzz, and beams they draw this frame.
+        for (angle, mode) in cr.hurts.drain(..) {
+            player.hurt(angle, mode);
+        }
+        if ticks > 0 {
+            self.lasers.ribbons = cr
+                .ribbons
+                .drain(..)
+                .map(|(start, end, color, width)| crate::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color, width })
+                .collect();
+            // The grappling hook's rope (0x44E100 type 0x22: brown, 0x1E wide).
+            if let Some((start, end)) = player.rope {
+                self.lasers.ribbons.push(crate::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color: [0x80, 0x60, 0x20], width: 0x1E });
+            }
+        }
+        if let Some(l) = self.script.as_mut() {
+            for r in l.particles.drain(..) {
+                self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
+            }
+            for (r, life) in l.lasting.drain(..) {
+                if let Some(k) = self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ) {
+                    self.particles.slots[k].life = life;
+                }
+            }
+            for (at, t, m, vel, spin) in l.kicked.drain(..) {
+                if let Some(k) = self.particles.spawn(at, t, m) {
+                    self.particles.slots[k].vel = vel;
+                    self.particles.slots[k].spin = spin;
+                }
+            }
+            for (at, t, m, spin, floor) in l.drops.drain(..) {
+                if let Some(k) = self.particles.spawn(at, t, m) {
+                    self.particles.slots[k].spin = spin;
+                    self.particles.slots[k].floor = Some(floor);
+                }
+            }
+            for (at, t, m, spin, life) in l.spawns.drain(..) {
+                if let Some(k) = self.particles.spawn(at, t, m) {
+                    self.particles.slots[k].spin = spin;
+                    if let Some(life) = life {
+                        self.particles.slots[k].life = life;
+                    }
+                }
+            }
+        }
+        for (at, t, m, spin) in cr.spawns.drain(..) {
+            if let Some(k) = self.particles.spawn(at, t, m) {
+                self.particles.slots[k].spin = spin;
+            }
+        }
+        if let Some(l) = self.script.as_mut() {
+            let coins = self.pickups.as_ref().map_or(0, |p| p.coins);
+            // Mr Potato Head (creature 9) is missing his part until it's handed over.
+            let item = l.item;
+            if self.potato_part == 0 && item > 0 {
+                self.potato_part = item;
+                out.push(Out::PotatoPart { part: item, hidden: true });
+            } else if self.potato_part > 0 && item == 0 {
+                out.push(Out::PotatoPart { part: self.potato_part, hidden: false });
+                self.potato_part = -1;
+            }
+            l.tokens = self.pickups.as_ref().map_or(0, |p| p.tokens);
+            for t in 0..ticks {
+                l.step_creatures(&self.world, &mut self.specials, player, cr, coins);
+                if !std::mem::take(&mut l.look_ticked) {
+                    l.tick_look();
+                    l.look_ticked = false;
+                }
+                // A conversation starting: Buzz and the character take their places.
+                if let Some((at, facing, slot)) = l.staging.take() {
+                    let g = Vec3::from(at[0].map(|v| v as f32 / 32.0));
+                    player.pos = self.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z));
+                    player.vel = [0; 3];
+                    player.set_facing(facing[0]);
+                    if let Some(c) = cr.slots.get_mut(slot) {
+                        c.pos = at[1];
+                        c.angles[1] = facing[1];
+                        c.target_facing = facing[1];
+                    }
+                    out.push(Out::Flat(0x1D));
+                }
+                if let Some(cs) = l.cutscene.as_mut() {
+                    let (j, q) = if t == 0 { (std::mem::take(&mut *talk.jump), std::mem::take(&mut *talk.square)) } else { (false, false) };
+                    for ev in cs.tick(j, q) {
+                        match ev {
+                            crate::cutscene::Event::Sound(id) => out.push(Out::Flat(id)),
+                            crate::cutscene::Event::Ended(token) => {
+                                l.cutscene = None;
+                                if let Some(k) = token {
+                                    l.given[k] = true;
+                                    if let Some(at) = self.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
+                                        l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
+                                    }
+                                }
+                                // The follow camera picks up behind him again.
+                                self.orig_cam = Some(crate::camera::Camera::new(player));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            cr.sounds.append(&mut l.sounds);
+            // Mr Potato Head's gift: the shield's cage opens.
+            if l.abilities != self.abilities_shown
+                && let Some(pk) = self.pickups.as_mut()
+            {
+                // 0x4A27A0: the gates of the abilities now held open.
+                for (cage, mover) in pk.open_gates(l.abilities) {
+                    self.specials.set_scale(cage, [0; 3]);
+                    self.world.set_mover(mover, false);
+                }
+                self.abilities_shown = l.abilities;
+            }
+            for k in l.reveals.drain(..).collect::<Vec<_>>() {
+                if let Some(at) = self.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
+                    l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
+                }
+            }
+            if let Some(pk) = self.pickups.as_mut() {
+                for (k, at) in l.token_moves.drain(..) {
+                    pk.move_token(k, at);
+                }
+                for k in l.hides.drain(..) {
+                    pk.hide_token(k);
+                }
+                for (k, touchable) in l.token_touch.drain(..) {
+                    pk.set_token_touchable(k, touchable);
+                }
+            }
+            out.extend(l.voices.drain(..).map(Out::Voice));
+            out.extend(l.slots.drain(..).map(|(slot, volume, at)| Out::Slot { slot, volume, at }));
+        }
+        for ev in cr.events.drain(..) {
+            let crate::creatures::Event::Died { pos, coin, centre, burst, slot } = ev;
+            // 0x405D20: fireballs come with a flash.
+            if burst > 0 {
+                self.lights.add((centre, 0xF08000, 0x20, slot as i64));
+            }
+            // 0x405D20's burst: fireballs, or sparkles and smoke.
+            for n in 0..burst.unsigned_abs() as i32 {
+                if burst > 0 {
+                    if let Some(k) = self.particles.spawn(centre, 0x23, 0xE) {
+                        let r = self.particles.rand() as i32;
+                        self.particles.slots[k].spin = r - 0x80;
+                    }
+                } else {
+                    if let Some(k) = self.particles.spawn(centre, 99, (n as usize & 1) * 10 + 4) {
+                        let (a, b, c, d) = (self.particles.rand() as i32, self.particles.rand() as i32, self.particles.rand(), self.particles.rand() as i32);
+                        let p = &mut self.particles.slots[k];
+                        p.vel[1] -= 0x100;
+                        p.life = (a & 0x1F) + 0x78;
+                        p.rgb = [(b & 0x7F) as u8 + 0x40; 3];
+                        p.spin = if c & 1 == 0 { -0x40 - (d & 0x3F) } else { (d & 0x3F) + 0x40 };
+                    }
+                    self.particles.spawn(centre, 0x11, 4);
+                }
+            }
+            // The coin is a particle (type 0x3D) that bounces and is picked up by touch.
+            if coin {
+                self.particles.create([pos[0], pos[1] - 0x1000, pos[2]], [0, -0x800, 0], 0x80, 0, 0, 0x3D);
+            }
+        }
+    }
 }

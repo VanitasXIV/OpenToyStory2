@@ -2262,224 +2262,45 @@ impl Viewer {
                     }
                 }
             }
-            // Creatures (0x4086F0) near the camera.
-            if let Some(cr) = self.play.creatures.as_mut() {
-                let cam_obj = cam_game.map(|v| (v * 32.0) as i32);
-                cr.discs_out = player.disc_ammo != 0 && self.play.particles.discs_in_flight() > 0;
-                cr.buzz_firing = player.laser != 0;
-                cr.flares.clear();
-                for k in 0..ticks {
-                    if k + 1 == ticks {
-                        self.interp.creatures_prev = cr.slots.iter().map(|c| c.pos).collect();
-                    }
-                    cr.tick(&self.play.world, cam_obj, player.pos_obj());
-                    cr.contact(player);
-                }
-                for r in cr.particles.drain(..) {
-                    self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
-                }
-                for (r, life) in cr.lasting.drain(..) {
-                    if let Some(k) = self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ) {
-                        self.play.particles.slots[k].life = life;
-                    }
-                }
-                // Routines that hurt Buzz, and beams they draw this frame.
-                for (angle, mode) in cr.hurts.drain(..) {
-                    player.hurt(angle, mode);
-                }
-                if ticks > 0 {
-                    self.play.lasers.ribbons = cr
-                        .ribbons
-                        .drain(..)
-                        .map(|(start, end, color, width)| ts2::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color, width })
-                        .collect();
-                    // The grappling hook's rope (0x44E100 type 0x22: brown, 0x1E wide).
-                    if let Some((start, end)) = player.rope {
-                        self.play.lasers.ribbons.push(ts2::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color: [0x80, 0x60, 0x20], width: 0x1E });
-                    }
-                }
-                if let Some(l) = self.play.script.as_mut() {
-                    for r in l.particles.drain(..) {
-                        self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
-                    }
-                    for (r, life) in l.lasting.drain(..) {
-                        if let Some(k) = self
-                            .play
-                            .particles
-                            .create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ)
-                        {
-                            self.play.particles.slots[k].life = life;
+            // Creatures (0x4086F0) near the camera, and the level script's creature steps.
+            let mut out = Vec::new();
+            let talk = ts2::play::Talk { jump: &mut self.talk_jump, square: &mut self.talk_square };
+            self.play.creatures_frame(ticks, cam_game, talk, &mut self.interp.creatures_prev, &mut out);
+            let player = self.play.player.as_mut().expect("Buzz is in play");
+            let listener = Vec3::from(world_to_game(self.cam.pos));
+            let f = self.cam.forward();
+            let g = |v: Vec3| Vec3::new(v.x, -v.y, -v.z);
+            let (rg, fg) = (g(f.cross(Vec3::Y)).normalize_or_zero(), g(f).normalize_or_zero());
+            for o in out {
+                match o {
+                    ts2::play::Out::Flat(id) => {
+                        if let Some(a) = self.audio.as_mut() {
+                            a.play_flat(id);
                         }
                     }
-                    for (at, t, m, vel, spin) in l.kicked.drain(..) {
-                        if let Some(k) = self.play.particles.spawn(at, t, m) {
-                            self.play.particles.slots[k].vel = vel;
-                            self.play.particles.slots[k].spin = spin;
+                    ts2::play::Out::Voice(id) => {
+                        if let Some(a) = self.audio.as_mut() {
+                            a.play(id, true, OWNER_BUZZ, Vec3::ZERO, rg, fg);
                         }
                     }
-                    for (at, t, m, spin, floor) in l.drops.drain(..) {
-                        if let Some(k) = self.play.particles.spawn(at, t, m) {
-                            self.play.particles.slots[k].spin = spin;
-                            self.play.particles.slots[k].floor = Some(floor);
+                    ts2::play::Out::Slot { slot, volume, at } => {
+                        if let Some(a) = self.audio.as_mut() {
+                            a.play_slot(slot, volume, Vec3::from(at.map(|v| v as f32 / 32.0)) - listener, rg, fg);
                         }
                     }
-                    for (at, t, m, spin, life) in l.spawns.drain(..) {
-                        if let Some(k) = self.play.particles.spawn(at, t, m) {
-                            self.play.particles.slots[k].spin = spin;
-                            if let Some(life) = life {
-                                self.play.particles.slots[k].life = life;
-                            }
-                        }
-                    }
-                }
-                for (at, t, m, spin) in cr.spawns.drain(..) {
-                    if let Some(k) = self.play.particles.spawn(at, t, m) {
-                        self.play.particles.slots[k].spin = spin;
-                    }
-                }
-                if let Some(l) = self.play.script.as_mut() {
-                    let coins = self.play.pickups.as_ref().map_or(0, |p| p.coins);
-                    // Mr Potato Head (creature 9) is missing his part until it's handed over: the
-                    // level's item number, and for item 1 parts 0xB, 0xC and 0xF too.
-                    let item = l.item;
-                    let set = |ngn: &mut ngn::Ngn, part: i32, hide: bool| {
-                        if let Some(c) = ngn.creatures.iter_mut().find(|c| c.id == 9) {
+                    // The level's item number, and for item 1 parts 0xB, 0xC and 0xF too.
+                    ts2::play::Out::PotatoPart { part, hidden } => {
+                        if let Some(c) = self.ngn.creatures.iter_mut().find(|c| c.id == 9) {
                             let mut parts = vec![part];
                             if part == 1 {
                                 parts.extend([0xB, 0xC, 0xF]);
                             }
                             for p in parts {
                                 if let Some(n) = c.nodes.get_mut(p as usize) {
-                                    n.hidden = hide;
+                                    n.hidden = hidden;
                                 }
                             }
                         }
-                    };
-                    if self.play.potato_part == 0 && item > 0 {
-                        self.play.potato_part = item;
-                        set(&mut self.ngn, item, true);
-                    } else if self.play.potato_part > 0 && item == 0 {
-                        set(&mut self.ngn, self.play.potato_part, false);
-                        self.play.potato_part = -1;
-                    }
-                    l.tokens = self.play.pickups.as_ref().map_or(0, |p| p.tokens);
-                    for t in 0..ticks {
-                        l.step_creatures(&self.play.world, &mut self.play.specials, player, cr, coins);
-                        if !std::mem::take(&mut l.look_ticked) {
-                            l.tick_look();
-                            l.look_ticked = false;
-                        }
-                        // A conversation starting: Buzz and the character take their places.
-                        if let Some((at, facing, slot)) = l.staging.take() {
-                            let g = Vec3::from(at[0].map(|v| v as f32 / 32.0));
-                            player.pos = self.play.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z));
-                            player.vel = [0; 3];
-                            player.set_facing(facing[0]);
-                            if let Some(c) = cr.slots.get_mut(slot) {
-                                c.pos = at[1];
-                                c.angles[1] = facing[1];
-                                c.target_facing = facing[1];
-                            }
-                            if let Some(a) = self.audio.as_mut() {
-                                a.play_flat(0x1D);
-                            }
-                        }
-                        if let Some(cs) = l.cutscene.as_mut() {
-                            let (j, q) = if t == 0 { (std::mem::take(&mut self.talk_jump), std::mem::take(&mut self.talk_square)) } else { (false, false) };
-                            let evs = cs.tick(j, q);
-                            for ev in evs {
-                                match ev {
-                                    ts2::cutscene::Event::Sound(id) => {
-                                        if let Some(a) = self.audio.as_mut() {
-                                            a.play_flat(id);
-                                        }
-                                    }
-                                    ts2::cutscene::Event::Ended(token) => {
-                                        l.cutscene = None;
-                                        if let Some(k) = token {
-                                            l.given[k] = true;
-                                            if let Some(at) = self.play.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
-                                                l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
-                                            }
-                                        }
-                                        // The follow camera picks up behind him again.
-                                        self.play.orig_cam = Some(ts2::camera::Camera::new(player));
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    cr.sounds.append(&mut l.sounds);
-                    // Mr Potato Head's gift: the shield's cage opens.
-                    if l.abilities != self.play.abilities_shown
-                        && let Some(pk) = self.play.pickups.as_mut()
-                    {
-                        // 0x4A27A0: the gates of the abilities now held open.
-                        for (cage, mover) in pk.open_gates(l.abilities) {
-                            self.play.specials.set_scale(cage, [0; 3]);
-                            self.play.world.set_mover(mover, false);
-                        }
-                        self.play.abilities_shown = l.abilities;
-                    }
-                    for k in l.reveals.drain(..).collect::<Vec<_>>() {
-                        if let Some(at) = self.play.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
-                            l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
-                        }
-                    }
-                    if let Some(pk) = self.play.pickups.as_mut() {
-                        for (k, at) in l.token_moves.drain(..) {
-                            pk.move_token(k, at);
-                        }
-                        for k in l.hides.drain(..) {
-                            pk.hide_token(k);
-                        }
-                        for (k, touchable) in l.token_touch.drain(..) {
-                            pk.set_token_touchable(k, touchable);
-                        }
-                    }
-                    let (voices, slots): (Vec<u16>, Vec<(u16, i32, [i32; 3])>) = (l.voices.drain(..).collect(), l.slots.drain(..).collect());
-                    if let Some(a) = self.audio.as_mut() {
-                        let listener = Vec3::from(world_to_game(self.cam.pos));
-                        let f = self.cam.forward();
-                        let g = |v: Vec3| Vec3::new(v.x, -v.y, -v.z);
-                        let (rg, fg) = (g(f.cross(Vec3::Y)).normalize_or_zero(), g(f).normalize_or_zero());
-                        for id in voices {
-                            a.play(id, true, OWNER_BUZZ, Vec3::ZERO, rg, fg);
-                        }
-                        for (slot, vol, at) in slots {
-                            a.play_slot(slot, vol, Vec3::from(at.map(|v| v as f32 / 32.0)) - listener, rg, fg);
-                        }
-                    }
-                }
-                for ev in cr.events.drain(..) {
-                    let ts2::creatures::Event::Died { pos, coin, centre, burst, slot } = ev;
-                    // 0x405D20: fireballs come with a flash.
-                    if burst > 0 {
-                        self.play.lights.add((centre, 0xF08000, 0x20, slot as i64));
-                    }
-                    // 0x405D20's burst: fireballs, or sparkles and smoke.
-                    for n in 0..burst.unsigned_abs() as i32 {
-                        if burst > 0 {
-                            if let Some(k) = self.play.particles.spawn(centre, 0x23, 0xE) {
-                                let r = self.play.particles.rand() as i32;
-                                self.play.particles.slots[k].spin = r - 0x80;
-                            }
-                        } else {
-                            if let Some(k) = self.play.particles.spawn(centre, 99, (n as usize & 1) * 10 + 4) {
-                                let (a, b, c, d) = (self.play.particles.rand() as i32, self.play.particles.rand() as i32, self.play.particles.rand(), self.play.particles.rand() as i32);
-                                let p = &mut self.play.particles.slots[k];
-                                p.vel[1] -= 0x100;
-                                p.life = (a & 0x1F) + 0x78;
-                                p.rgb = [(b & 0x7F) as u8 + 0x40; 3];
-                                p.spin = if c & 1 == 0 { -0x40 - (d & 0x3F) } else { (d & 0x3F) + 0x40 };
-                            }
-                            self.play.particles.spawn(centre, 0x11, 4);
-                        }
-                    }
-                    // The coin is a particle (type 0x3D) that bounces and is picked up by touch.
-                    if coin {
-                        self.play.particles.create([pos[0], pos[1] - 0x1000, pos[2]], [0, -0x800, 0], 0x80, 0, 0, 0x3D);
                     }
                 }
             }
@@ -2598,87 +2419,26 @@ impl Viewer {
             let mut bursts: Vec<[i32; 3]> = Vec::new();
             for _ in 0..ticks {
                 if let Some(pk) = self.play.pickups.as_mut() {
-                    // Health, lives and the shield live on Buzz; pickups add to them.
-                    pk.health = player.health.max(0);
-                    pk.lives = player.lives;
-                    pk.shield = player.shield;
-                    if player.rocket == 0 {
-                        pk.end_launch();
-                    }
-                    // Hooks (0x882938) are spent by Buzz and picked up here.
-                    pk.ammo_a = player.hook_ammo;
-                    pk.ammo_b = player.disc_ammo;
-                    let evs = pk.tick(player.pos.to_array(), cam_game);
-                    let speed = (player.vel[0] as f32).hypot(player.vel[2] as f32) as i32;
-                    pk.follow_shield(player.pos_obj(), cam_game.map(|v| (v * 32.0) as i32), player.facing, speed);
-                    if player.dying == 0 {
-                        player.health = pk.health;
-                    }
-                    player.lives = pk.lives;
-                    player.shield = pk.shield;
-                    player.hook_ammo = pk.ammo_a;
-                    player.disc_ammo = pk.ammo_b;
-                    for ev in evs {
-                        match ev {
-                            ts2::pickups::Event::TokenBurst(at) => {
-                                let at = at.map(|v| v * 32);
-                                bursts.push(at);
-                            }
-                            // 0x410410 (0x32): five sparkles bursting from it.
-                            ts2::pickups::Event::Returned(at) => {
-                                for _ in 0..5 {
-                                    let o = ((self.play.particles.rand() as i32 & 0x3F) - 0x20) * 0x32 * 2;
-                                    let spin = self.play.particles.rand() as i32 - 0x80;
-                                    if let Some(k) = self.play.particles.spawn(at.map(|v| v * 32 + o), 0x29, 0xF) {
-                                        self.play.particles.slots[k].spin = spin;
-                                    }
-                                }
-                            }
-                            ts2::pickups::Event::Collected { index, kind, pos } => {
-                                // Info pickups stay; touching one plays its scene (0x402610), and
-                                // while it runs (or without one) touching does nothing.
-                                if kind == ts2::pickups::Kind::Cutscene {
-                                    let id = pk.items.get(index).map(|i| i.id);
-                                    if !self.play.script.as_mut().zip(id).is_some_and(|(l, id)| l.info(id)) {
-                                        continue;
-                                    }
-                                }
-                                println!("picked up {kind:?}: {}", pk.summary());
-                                // Every pickup plays jingle −1 (PICKUP5 with echoes) from where it was.
+                    let mut out = Vec::new();
+                    ts2::collect::tick(pk, player, &mut self.play.particles, &mut self.play.script, &mut self.play.tokens, cam_game, &mut out);
+                    for o in out {
+                        match o {
+                            ts2::collect::Out::Burst(at) => bursts.push(at),
+                            ts2::collect::Out::Picked { kind, summary } => println!("picked up {kind:?}: {summary}"),
+                            ts2::collect::Out::Jingle { pos } => {
                                 if let Some(a) = self.audio.as_ref() {
-                                    let pos = Vec3::from(pos.map(|v| v as f32));
+                                    let pos = Vec3::from(pos);
                                     self.jingles.retain(|j| j.pos != pos);
                                     // The exe plays jingle −1 (PICKUP5 six times, at PS1 pitches the PC
                                     // ignores); the running PC game is heard playing it once (user's
                                     // comparison), so only its first note plays here.
                                     self.jingles.push(Jingle { steps: a.bank.jingle(-1).iter().take(1).copied().collect(), next: 0, timer: 0, pos });
                                 }
-                                // The green power-up (0x4A0F80 case 10): 0x53C824 = 1200.
-                                if kind == ts2::pickups::Kind::Timer {
-                                    player.power = 1200;
-                                }
-                                match kind {
-                                    ts2::pickups::Kind::Launch => player.start_rocket(),
-                                    ts2::pickups::Kind::HoverBoots => player.start_hover(),
-                                    _ => {}
-                                }
-                                if kind == ts2::pickups::Kind::Other
-                                    && let Some(l) = self.play.script.as_mut()
-                                    && l.item > 0
-                                {
-                                    l.item = -l.item;
-                                    println!("you found Mr Potato Head's missing part: take it back to him");
-                                }
-                                if kind == ts2::pickups::Kind::Token {
-                                    // 0x4A0F80 case 2: the token sequence (0x830CC4 = 1).
-                                    if self.play.tokens.seq == 0 {
-                                        self.play.tokens.seq = 1;
-                                    }
-                                }
                             }
-                            ts2::pickups::Event::FiftyCoins => {
+                            ts2::collect::Out::PotatoPart => println!("you found Mr Potato Head's missing part: take it back to him"),
+                            ts2::collect::Out::Flat(id) => {
                                 if let Some(a) = self.audio.as_mut() {
-                                    a.play_flat(0x4F);
+                                    a.play_flat(id);
                                 }
                             }
                         }

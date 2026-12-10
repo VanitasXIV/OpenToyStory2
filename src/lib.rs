@@ -9,6 +9,7 @@ pub mod boxes;
 pub mod buzz;
 pub mod camera;
 pub mod campaign;
+pub mod collect;
 pub mod controls;
 pub mod course;
 pub mod creatures;

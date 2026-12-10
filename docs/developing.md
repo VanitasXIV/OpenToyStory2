@@ -189,6 +189,8 @@ src/
   modding.rs          mod.toml: [play_as], [first_person], [skate]
   exit_pose.rs        the level exit's "To infinity and beyond" pose
   play.rs             `Play`: the game's state (Buzz, world, pickups, creatures, specials, …)
+                      and the creatures' step with the level script's creature steps
+  collect.rs          a tick of the pickups against Buzz (0x440F70 / 0x4A0F80)
   tokens.rs           the token sequence: Buzz stops, the menu, the victory (0x4A0F80)
   bin/ts2-viewer.rs   the desktop game: wgpu renderer, winit window, rodio backend, and the
                       rest of the game loop, moving into `play.rs` a piece at a time (0.4).
