@@ -1878,51 +1878,19 @@ impl Viewer {
                     .fold(0, |acc, (_, b)| acc | b),
             };
             // Boxes and the level script run inside each tick, just before Buzz moves (0x433700
-            // is called from 0x436220 there).
-            let (boxes, specials, script) = (&mut self.play.boxes, &mut self.play.specials, &mut self.play.script);
-            // What the last tick started from, however many ticks this frame runs: blending
-            // from further back makes a slow frame jump backwards.
-            let mut buzz_before = player.pos;
-            let mut facing_before = player.facing;
-            let mut specials_before: std::collections::HashMap<u16, [f32; 3]> = std::collections::HashMap::new();
-            // Ticks before the last one run the camera here, on Buzz as that tick left him; the
-            // last runs below, with its focus.
-            let mut ran = 0;
-            let (orig_cam, follow) = (&mut self.play.orig_cam, self.use_orig_cam);
-            if let Some(c) = orig_cam.as_mut() {
-                c.passive = !self.active_camera;
+            // is called from 0x436220 there); the follow camera between ticks.
+            let camera = ts2::play::CameraInput {
+                follow: self.use_orig_cam,
+                passive: !self.active_camera,
                 // Deviation: the right stick swings the camera round him.
-                c.orbit = if game::stick_bits([sticks.right[0], 0]) == 0 { 0 } else { ts2::look::stick_share(sticks.right[0]) * sticks.right[0].signum() * ORBIT / 0x100 };
-                c.pad = [(Key::KeyW, 0x10), (Key::KeyS, 0x40), (Key::KeyA, 0x80), (Key::KeyD, 0x20), (Key::Delete, 0x100), (Key::PageDown, 0x200), (Key::Backspace, 0x1000)]
+                orbit: if game::stick_bits([sticks.right[0], 0]) == 0 { 0 } else { ts2::look::stick_share(sticks.right[0]) * sticks.right[0].signum() * ORBIT / 0x100 },
+                pad: [(Key::KeyW, 0x10), (Key::KeyS, 0x40), (Key::KeyA, 0x80), (Key::KeyD, 0x20), (Key::Delete, 0x100), (Key::PageDown, 0x200), (Key::Backspace, 0x1000)]
                     .iter()
                     .filter(|(k, _)| keys.contains(k))
-                    .fold(0, |a, (_, b)| a | b);
-            }
-            if let (Some(l), Some(c)) = (script.as_mut(), orig_cam.as_ref()) {
-                l.view = (c.pos, c.look_yaw);
-            }
-            let ticks = player.update_with(&self.play.world, input, dt, &mut |p, w| {
-                buzz_before = p.pos;
-                facing_before = p.facing;
-                specials_before = specials.objects.iter().map(|(&id, s)| (id, s.pos)).collect();
-                if ran > 0 {
-                    if let Some(c) = orig_cam.as_mut().filter(|_| follow && p.first_person == 0) {
-                        c.tick(p, w);
-                        let t = std::mem::take(&mut c.turn_buzz);
-                        if t != 0 {
-                            p.set_facing((p.facing + t) & 0xFFF);
-                        }
-                    }
-                }
-                ran += 1;
-                if let Some(b) = boxes.as_mut() {
-                    b.tick(p, w, specials);
-                    if let Some(l) = script.as_mut() {
-                        l.step(w, specials, p, b);
-                    }
-                }
-            });
-            self.play.ticks_run += ticks as u64;
+                    .fold(0, |a, (_, b)| a | b),
+            };
+            let ts2::play::BuzzFrame { ticks, buzz_before, facing_before, specials_before } = self.play.buzz_frame(input, dt, camera);
+            let player = self.play.player.as_mut().expect("Buzz is in play");
             if ticks > 0 {
                 self.interp.buzz_prev = Some(buzz_before);
                 self.interp.facing_prev = Some(facing_before);
@@ -1995,24 +1963,10 @@ impl Viewer {
                 }
             }
             // The camera as the tick before the last left it, when this frame ran several.
-            let mut cam_before = None;
-            if player.first_person == 0
-                && let Some(c) = self.play.orig_cam.as_mut()
-            {
-                c.focus = self.play.creatures.as_mut().and_then(|cr| cr.boss.focus.take());
-                if ticks > 0 {
-                    if ticks > 1 {
-                        cam_before = Some(c.clone());
-                    }
-                    // Deviation (mod): a play-as mod's `camera_distance`.
-                    c.target_distance = self.play_as.as_ref().map_or(ts2::camera::DISTANCE, |p| p.camera_distance);
-                    c.tick(player, &self.play.world);
-                    let t = std::mem::take(&mut c.turn_buzz);
-                    if t != 0 {
-                        player.set_facing((player.facing + t) & 0xFFF);
-                    }
-                }
-            }
+            // Deviation (mod): a play-as mod's `camera_distance`.
+            let distance = self.play_as.as_ref().map_or(ts2::camera::DISTANCE, |p| p.camera_distance);
+            let cam_before = self.play.follow_camera(ticks, distance);
+            let player = self.play.player.as_mut().expect("Buzz is in play");
             // Sounds come from Buzz; the listener is the camera.
             let sounds: Vec<game::Sound> = player.sounds.drain(..).collect();
             let sounds_at: Vec<(game::Sound, Vec3)> = player.sounds_at.drain(..).collect();

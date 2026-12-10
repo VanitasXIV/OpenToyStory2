@@ -6,6 +6,8 @@
 
 [OpenToyStory2](https://github.com/opents2-project/OpenToyStory2) is a fan-made, clean-room Rust remake of the engine behind the 1999 PC game *Toy Story 2: Buzz Lightyear to the Rescue*. It plays the game you already own, loading every level, character, sound and movie from your own copy. This fork aims to run that engine natively on the 3DS as homebrew, rather than through emulation.
 
+**The target is the original (Old) 3DS**: 3DS, 3DS XL and 2DS, with their 268 MHz CPU and 128 MB of memory. The port isn't aimed at the New 3DS: it will run there too, but every performance and memory decision is made for, and measured on, an Old 3DS XL.
+
 **It doesn't include the game itself,** and never will. You need the original PC game.
 
 ## Status
@@ -18,15 +20,15 @@
 | 0.1 | Engine library builds without the desktop crates (wgpu, winit, rodio, gilrs), checked for 32-bit ARM | Done |
 | 0.2 | View helpers (camera, level batches, room culling, drawing between ticks) moved into the library (`src/view.rs`) | Done |
 | 0.3 | The engine's own input type and sound interface, in place of winit keys and rodio | In progress |
-| 0.4 | The game loop moved from `ts2-viewer` into the library | In progress: game state, token sequence, pickups and creatures moved |
-| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the New 3DS | In progress: level 1 scenery drawn with a free camera |
+| 0.4 | The game loop moved from `ts2-viewer` into the library | In progress: game state, Buzz's ticks and follow camera, token sequence, pickups and creatures moved |
+| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the Old 3DS | In progress: level 1 scenery drawn with a free camera |
 | 2 | Sound, menus, saves, performance; stereoscopic 3D | To do |
 
 The Windows version keeps working throughout: every change is checked against the upstream tests.
 
 ## Why the 3DS can run it
 
-The PICA200's fixed-function pipeline covers everything the game's single shader does: texture times vertex colour ×2 (the PS1 convention), alpha test, and opaque, alpha, additive and subtractive blending. Textures are 256×256, small enough for the 3DS's VRAM once converted. The main risks are memory per level (128 MB on the original 3DS, 256 MB on the New 3DS), the MPEG-1 movies, and Rust's 3DS target (`armv6k-nintendo-3ds`), which still needs nightly Rust.
+The PICA200's fixed-function pipeline covers everything the game's single shader does: texture times vertex colour ×2 (the PS1 convention), alpha test, and opaque, alpha, additive and subtractive blending. Textures are 256×256, small enough for the 3DS's VRAM once converted. The main risks are speed and memory on the Old 3DS (level 1 drops to about 45 fps in its busiest view on an Old 3DS XL; 128 MB in all), the MPEG-1 movies, and Rust's 3DS target (`armv6k-nintendo-3ds`), which still needs nightly Rust.
 
 ## Playing on Windows
 

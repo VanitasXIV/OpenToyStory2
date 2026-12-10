@@ -59,7 +59,105 @@ pub struct Talk<'a> {
     pub square: &'a mut bool,
 }
 
+/// How the follow camera is steered this frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CameraInput {
+    /// The follow camera drives the view (otherwise it isn't ticked between ticks).
+    pub follow: bool,
+    /// The passive camera option (0x52F0CC bit 0x40 clear).
+    pub passive: bool,
+    /// Deviation: the right stick swinging the camera round him.
+    pub orbit: i32,
+    /// The pad bits the camera reads (0x10 up, 0x40 down, 0x80 left, 0x20 right, 0x100 L2,
+    /// 0x200 R2, 0x1000 the camera button).
+    pub pad: u32,
+}
+
+/// Where a frame of Buzz's ticks started from, for drawing between ticks.
+#[derive(Debug, Clone, Default)]
+pub struct BuzzFrame {
+    /// Game ticks run (0 on a frame shorter than a tick).
+    pub ticks: u32,
+    /// Buzz's position and facing, and the special objects' positions, before the last tick.
+    pub buzz_before: Vec3,
+    pub facing_before: i32,
+    pub specials_before: std::collections::HashMap<u16, [f32; 3]>,
+}
+
 impl Play {
+    /// Buzz's ticks for `dt` seconds (0x436220): before each, the boxes and the level script
+    /// (0x433700) and, on all but the last, the follow camera, as that tick left him.
+    pub fn buzz_frame(&mut self, input: crate::game::Input, dt: f32, camera: CameraInput) -> BuzzFrame {
+        let Some(player) = self.player.as_mut() else { return BuzzFrame::default() };
+        let (boxes, specials, script) = (&mut self.boxes, &mut self.specials, &mut self.script);
+        // What the last tick started from, however many ticks this frame runs: blending from
+        // further back makes a slow frame jump backwards.
+        let mut buzz_before = player.pos;
+        let mut facing_before = player.facing;
+        let mut specials_before = std::collections::HashMap::new();
+        // Ticks before the last one run the camera here, on Buzz as that tick left him; the
+        // last runs in `follow_camera`, with its focus.
+        let mut ran = 0;
+        let (orig_cam, follow) = (&mut self.orig_cam, camera.follow);
+        if let Some(c) = orig_cam.as_mut() {
+            c.passive = camera.passive;
+            c.orbit = camera.orbit;
+            c.pad = camera.pad;
+        }
+        if let (Some(l), Some(c)) = (script.as_mut(), orig_cam.as_ref()) {
+            l.view = (c.pos, c.look_yaw);
+        }
+        let ticks = player.update_with(&self.world, input, dt, &mut |p, w| {
+            buzz_before = p.pos;
+            facing_before = p.facing;
+            specials_before = specials.objects.iter().map(|(&id, s)| (id, s.pos)).collect();
+            if ran > 0 {
+                if let Some(c) = orig_cam.as_mut().filter(|_| follow && p.first_person == 0) {
+                    c.tick(p, w);
+                    let t = std::mem::take(&mut c.turn_buzz);
+                    if t != 0 {
+                        p.set_facing((p.facing + t) & 0xFFF);
+                    }
+                }
+            }
+            ran += 1;
+            if let Some(b) = boxes.as_mut() {
+                b.tick(p, w, specials);
+                if let Some(l) = script.as_mut() {
+                    l.step(w, specials, p, b);
+                }
+            }
+        });
+        self.ticks_run += ticks as u64;
+        BuzzFrame { ticks, buzz_before, facing_before, specials_before }
+    }
+
+    /// The follow camera's last tick of a frame (0x4045E0), looking at a boss's focus if one
+    /// asks, at `distance` (`camera::DISTANCE` but for mods); it may turn Buzz. Nothing in
+    /// first person. Returns the camera as the tick before left it, when the frame ran
+    /// several (for drawing between ticks).
+    pub fn follow_camera(&mut self, ticks: u32, distance: i32) -> Option<crate::camera::Camera> {
+        let player = self.player.as_mut()?;
+        let mut before = None;
+        if player.first_person == 0
+            && let Some(c) = self.orig_cam.as_mut()
+        {
+            c.focus = self.creatures.as_mut().and_then(|cr| cr.boss.focus.take());
+            if ticks > 0 {
+                if ticks > 1 {
+                    before = Some(c.clone());
+                }
+                c.target_distance = distance;
+                c.tick(player, &self.world);
+                let t = std::mem::take(&mut c.turn_buzz);
+                if t != 0 {
+                    player.set_facing((player.facing + t) & 0xFFF);
+                }
+            }
+        }
+        before
+    }
+
     /// `ticks` ticks of the creatures near the camera (0x4086F0) and the level script's
     /// creature steps, conversations and what they hand over: particles, beams, hurts, token
     /// reveals, gates, deaths. `camera` is in game units; `before_last` gets the creatures'

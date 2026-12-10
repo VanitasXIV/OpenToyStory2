@@ -7,6 +7,9 @@ on the top screen with a free camera; the bottom screen shows what the level cos
 triangles, vertex and texture memory, linear memory left) and the frame rate. Billboards,
 special objects, creatures, Buzz, sound (NDSP) and the game loop come next.
 
+It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
+speed and memory on an Old 3DS. Azahar's timings don't stand for the hardware's.
+
 `vendor/citro3d-sys` is a copy of citro3d-sys with one fix so its bindings build on Windows;
 see `vendor/citro3d-sys/PATCHED.md`. The shaders in `shaders/` are assembled by `build.rs`
 with devkitPro's `picasso`.
