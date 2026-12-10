@@ -4,10 +4,12 @@ The engine library (`ts2`, without its `desktop` feature) built as 3DS homebrew 
 [ctru-rs](https://github.com/rust3ds/ctru-rs) and [citro3d-rs](https://github.com/rust3ds/citro3d-rs).
 For now it loads level 1 from your own game files on the SD card, draws its static scenery
 on the top screen and runs the engine's game (`ts2::play`): Buzz runs, jumps and collides as on
-the PC, with the original's follow camera. Until his model is drawn, a green box stands where he
-is. The bottom screen shows what the level costs (file, triangles, vertex and texture memory,
-linear memory left) and the frame rate. Buzz's model, special objects, creatures, pickups, the
-laser, sound (NDSP) and the HUD come next.
+the PC, with the original's follow camera; he fires the laser and looks round in first person.
+Until his model is drawn, a green box stands where he is. The bottom screen shows what the level
+costs (file, triangles, vertex and texture memory, linear memory left) and the frame rate.
+Buzz's model, particles (the laser's impacts among them), special objects, creatures, pickups,
+sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
+top one shows only the game (a deviation from the PC original).
 
 It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
 speed and memory on an Old 3DS. Azahar's timings don't stand for the hardware's.
@@ -72,9 +74,9 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | A | Circle | stomp in the air, spin on the ground |
 | D-pad left / right | L2 / R2 | swing the camera |
 | Touch the bottom screen | camera button | camera behind Buzz |
-| Y | Square | laser (not yet) |
-| R | L1 | first person (not yet) |
-| L | | pick a target in first person (not yet) |
+| Y | Square | laser: tap to fire, hold to charge |
+| R | L1 | first person, in and out; the circle pad aims |
+| L | R1 | the next target in first person |
 | START | | exit |
 
 SELECT switches to a free camera and back, printing the view as a desktop `fix:` word. In the
@@ -106,4 +108,7 @@ there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:
 - No special objects (doors, movers), creatures or Buzz's model yet (a box marks him); no
   room culling.
 - Buzz is drawn where the last tick left him, without the desktop's blending between ticks.
+- The laser's beam is drawn, but it is thin and dark red: from behind Buzz he mostly hides it,
+  as on the desktop. What shows a hit there is the impact's flash, a particle, and particles
+  aren't drawn yet. First person shows no helmet or arms (special objects).
 - Textures are resized to powers of two and sampled nearest, as on the desktop; kept at RGBA8.

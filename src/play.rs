@@ -38,6 +38,9 @@ pub struct Play {
     pub lights: crate::lights::Lights,
     /// Game ticks since Buzz was put in the level.
     pub ticks_run: u64,
+    /// First person (0x4038E0), with the level's hook points (level.dat list 59) settled on
+    /// their floors for the grappling hook.
+    pub look: crate::look::FirstPerson,
 }
 
 /// What a step of play wants from the front end, in the order it happened.
@@ -188,6 +191,9 @@ impl Play {
         let mut particles = crate::particles::Particles::new(src.exe, random_table.clone().unwrap_or_default());
         particles.level = level_no.unwrap_or(0);
         let lights = level_no.map_or_else(Default::default, |lv| crate::lights::Lights::new(src.exe, lv));
+        let mut look = crate::look::FirstPerson::default();
+        look.hooks = level_lists.iter().find(|l| l.kind == 59).map(|l| l.points.clone()).unwrap_or_default();
+        look.settle_hooks(&world);
         let mut play = Play {
             world,
             player: None,
@@ -209,6 +215,7 @@ impl Play {
             level_lists,
             lights,
             ticks_run: 0,
+            look,
         };
         // The first-person helmet and arms only show in first person.
         for id in crate::look::MODEL {
@@ -279,6 +286,120 @@ impl Play {
         });
         self.ticks_run += ticks as u64;
         BuzzFrame { ticks, buzz_before, facing_before, specials_before }
+    }
+
+    /// First person (0x4038E0) for a frame's `ticks`, run in place of the follow camera.
+    /// `pad` is the first tick's: its presses (R1, L1) and mouse motion count once. A script's
+    /// look-at scene (0x4020F0) ends it; leaving it puts the follow camera back behind Buzz
+    /// (state 5). Deviation (mod): `hide` drops the helmet and the arms. Returns the sounds
+    /// it made, to play flat.
+    pub fn first_person_frame(&mut self, ticks: u32, pad: crate::look::Pad, hide: [bool; 2]) -> Vec<u16> {
+        let Some(player) = self.player.as_mut() else { return Vec::new() };
+        let was_fp = player.first_person != 0;
+        if let Some(cr) = self.creatures.as_mut() {
+            for t in 0..ticks {
+                let pad = if t == 0 { pad } else { crate::look::Pad { r1_pressed: false, l1_pressed: false, mouse: [0; 2], ..pad } };
+                if player.first_person != 0 {
+                    self.look.tick(player, cr, &mut self.particles, &mut self.specials, &self.world, pad);
+                    for (id, hidden) in crate::look::MODEL.into_iter().zip(hide) {
+                        if hidden {
+                            self.specials.set_scale(id, [0; 3]);
+                        }
+                    }
+                }
+            }
+        }
+        if player.first_person != 0 && self.script.as_ref().is_some_and(|l| l.look.is_some()) {
+            self.look.cancel(player, &mut self.particles, &mut self.specials);
+        }
+        if was_fp && player.first_person == 0 {
+            self.orig_cam = Some(crate::camera::Camera::new(player));
+        }
+        std::mem::take(&mut self.look.sounds)
+    }
+
+    /// Buzz's shots this frame, which hit before the creatures move (0x434990 runs in his
+    /// update, before 0x4086F0): laser beams with their impacts (0x4A5D30: a flash by kind,
+    /// smoke off walls, five sparks), and discs (0x4A4960, at most 6 in flight, 0x4A4910).
+    /// Then the effects his moves left. `camera` and `forward` (game space) are the view, which
+    /// picks the creatures a beam can lock on to. Deviation (mod): `muzzle` is a weapon's,
+    /// `bullets` its shot style.
+    pub fn shots_frame(&mut self, camera: Vec3, forward: Vec3, muzzle: Option<[i32; 3]>, bullets: bool) {
+        let Some(player) = self.player.as_mut() else { return };
+        let shots: Vec<crate::game::Shot> = player.shots.drain(..).collect();
+        if let Some(cr) = self.creatures.as_mut() {
+            let mut sounds = Vec::new();
+            for shot in shots {
+                // The arm's tip: ahead of his chest along the shot.
+                let a = shot.yaw as f32 / 4096.0 * std::f32::consts::TAU;
+                let tip = muzzle.unwrap_or([shot.origin[0] + (a.sin() * 90.0 * 32.0) as i32, shot.origin[1], shot.origin[2] + (a.cos() * 90.0 * 32.0) as i32]);
+                let slots: Vec<Vec3> = cr.slots.iter().map(|c| Vec3::from(c.pos.map(|v| v as f32 / 32.0))).collect();
+                let visible = |i: usize| {
+                    let d = slots[i] - camera;
+                    d.dot(forward) > d.length() * 0.6
+                };
+                let events = self.lasers.fire(shot, tip, player, &self.world, cr, &visible);
+                if bullets {
+                    self.lasers.bulletize();
+                }
+                for ev in events {
+                    match ev {
+                        crate::laser::Event::Sound(id, at) => sounds.push((id, at)),
+                        crate::laser::Event::Impact { at, kind, wall, first_person } => {
+                            let (t, m) = match kind {
+                                0 if first_person => (0xB, 5),
+                                0 => (1, 2),
+                                1 => (10, 5),
+                                _ => (0x49, 2),
+                            };
+                            self.particles.spawn(at, t, m);
+                            if wall {
+                                self.particles.spawn(at, 5, 2);
+                            }
+                            for _ in 0..5 {
+                                if let Some(k) = self.particles.spawn(at, 4, 4) {
+                                    let r = self.particles.rand() as i32;
+                                    self.particles.slots[k].life = (r & 0xF) * 2 + 0x18;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Discs: homing (0x47) at the nearest creature it can hit within 4096 units, or in
+            // first person the one targeted; else straight (0x48) at a third of full speed
+            // along the aim.
+            let disc_shots: Vec<crate::game::Shot> = player.disc_shots.drain(..).collect();
+            for shot in disc_shots {
+                if self.particles.discs_in_flight() >= 6 {
+                    continue;
+                }
+                let a = shot.yaw as f32 / 4096.0 * std::f32::consts::TAU;
+                let tip = [shot.origin[0] + (a.sin() * 90.0 * 32.0) as i32, shot.origin[1], shot.origin[2] + (a.cos() * 90.0 * 32.0) as i32];
+                let target = if shot.first_person { self.look.target } else { cr.disc_target(player.pos_obj()) };
+                let sin = |x: i32| crate::script::sin_table(x);
+                match target {
+                    Some(t) => {
+                        if let Some(k) = self.particles.create(tip, [0, -2, 0], shot.yaw << 2, 0, 0, 0x47) {
+                            self.particles.slots[k].target = Some(t);
+                        }
+                    }
+                    None => {
+                        let flat = sin(shot.pitch + 0x400);
+                        let vel = [(sin(shot.yaw) * flat >> 14) / 3, -sin(shot.pitch) / 3, (sin(shot.yaw + 0x400) * flat >> 14) / 3];
+                        self.particles.create(tip, vel, 0, 0, 0, 0x48);
+                    }
+                }
+                sounds.push((0x54, player.pos_obj()));
+                player.disc_ammo -= 1;
+            }
+            cr.sounds.extend(sounds);
+        }
+        for (at, t, m, angle) in player.effects.drain(..) {
+            if let Some(k) = self.particles.spawn(at, t, m) {
+                self.particles.slots[k].angle = angle & 0xFFF;
+            }
+        }
     }
 
     /// The follow camera's last tick of a frame (0x4045E0), looking at a boss's focus if one

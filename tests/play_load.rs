@@ -37,6 +37,38 @@ fn idle(play: &mut Play, frames: u32) -> u32 {
     ticks
 }
 
+/// A tap of the laser button, through `buzz_frame` and `shots_frame`, draws a beam.
+#[test]
+fn a_tap_of_the_laser_draws_a_beam() {
+    let Some(game) = game_dir() else {
+        eprintln!("TS2_GAME_DIR not set; skipping");
+        return;
+    };
+    let mut play = level1(&game);
+    idle(&mut play, 30);
+    let camera = CameraInput { follow: true, ..Default::default() };
+    let mut seen = Vec::new();
+    for frame in 0..40 {
+        let input = ts2::game::Input { fire: frame == 0, fire_held: frame < 2, ..Default::default() };
+        let f = play.buzz_frame(input, 1.0 / 60.0, camera);
+        play.follow_camera(f.ticks, ts2::camera::DISTANCE);
+        let view = ts2::view::follow_view(play.orig_cam.as_ref().unwrap());
+        let eye = glam::Vec3::from(ts2::view::world_to_game(view.pos));
+        let fw = view.forward();
+        play.shots_frame(eye, glam::Vec3::new(fw.x, -fw.y, -fw.z), None, false);
+        for _ in 0..f.ticks {
+            play.lasers.tick();
+        }
+        let beams = play.lasers.beams_batches(eye, None);
+        let alphas: Vec<u8> = beams.iter().flat_map(|b| b.vertices.iter().map(|v| v.color[0])).collect();
+        if !alphas.is_empty() {
+            seen.push((frame, alphas.iter().copied().min().unwrap(), alphas.iter().copied().max().unwrap(), beams[0].blend));
+        }
+    }
+    eprintln!("frames with a beam (frame, min alpha, max alpha, blend): {seen:?}");
+    assert!(!seen.is_empty(), "no beam drawn after a tap");
+}
+
 /// Left alone, Buzz lands on the floor at his start and stays there: the whole path a front
 /// end without the viewer runs.
 #[test]

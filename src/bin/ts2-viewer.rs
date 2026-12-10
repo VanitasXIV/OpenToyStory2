@@ -899,7 +899,6 @@ struct Viewer {
     hud_sprites: Vec<Option<ts2::pickups::SpriteDef>>,
     hud_last: [i32; 3],
     /// First-person look (Q = L1, X = R1).
-    look: ts2::look::FirstPerson,
     look_pressed: bool,
     /// Deviation (mod): B: on or off the skateboard (`[skate]`).
     board_pressed: bool,
@@ -1830,8 +1829,8 @@ impl Viewer {
             let fp_mod = MODS.get().and_then(|m| ts2::modding::active_first_person(m));
             let fp_move = fp_mod.is_some_and(|f| f.walk);
             player.fp_move = fp_move;
-            self.look.snap = fp_mod.is_some_and(|f| !f.smoothing);
-            self.look.no_breath = self.play_as.is_some() || fp_mod.is_some_and(|f| !f.breathing);
+            self.play.look.snap = fp_mod.is_some_and(|f| !f.smoothing);
+            self.play.look.no_breath = self.play_as.is_some() || fp_mod.is_some_and(|f| !f.breathing);
             // Deviation (mod): the bounce gait (`animation = "hop"`) is a Player flag; the
             // viewer only times the hop animation over the airtime.
             if let Some(pa) = self.play_as.as_mut() {
@@ -1903,57 +1902,38 @@ impl Viewer {
                 self.look_pressed = false;
                 self.r1_pressed = false;
             }
-            let was_fp = player.first_person != 0;
             // First person: either stick aims, the right one alone where the left one walks. Up
             // looks down on the left stick, as on the original's d-pad, and up on the right one
             // (deviation), as with the mouse.
             let aim = [[sticks.right[0], -sticks.right[1]], if fp_move { [0; 2] } else { sticks.left }].into_iter().find(|s| game::stick_bits(*s) != 0);
             let aim_bits = aim.map_or(0, game::stick_bits);
-            if let Some(cr) = self.play.creatures.as_mut() {
-                for t in 0..ticks {
-                    let pad = ts2::look::Pad {
-                        // Deviation (mod): walking in first person, the keys move him; the mouse looks.
-                        dpad: if fp_move { aim_bits } else { input.dpad | aim_bits },
-                        stick: aim,
-                        r1: keys.contains(&Key::KeyX),
-                        r1_pressed: r1_pressed && t == 0,
-                        l1_pressed: leaving_l1 && t == 0,
-                        mouse: if t == 0 {
-                            // Whole units now; the fraction carries over.
-                            let m = self.fp_mouse.map(|v| v.trunc());
-                            self.fp_mouse = [self.fp_mouse[0] - m[0], self.fp_mouse[1] - m[1]];
-                            m.map(|v| v as i32)
-                        } else {
-                            [0; 2]
-                        },
-                    };
-                    if player.first_person != 0 {
-                        self.look.tick(player, cr, &mut self.play.particles, &mut self.play.specials, &self.play.world, pad);
-                        // Deviation (mod): a play-as creature isn't Buzz: no helmet and arms;
-                        // `[first_person]` can drop either.
-                        let (helmet, arms) = match fp_mod {
-                            _ if self.play_as.is_some() => (false, false),
-                            Some(f) => (f.helmet, f.arms),
-                            None => (true, true),
-                        };
-                        for (k, id) in ts2::look::MODEL.into_iter().enumerate() {
-                            if !(if k == 0 { helmet } else { arms }) {
-                                self.play.specials.set_scale(id, [0; 3]);
-                            }
-                        }
-                    }
-                }
-            }
-            // A script's look-at scene (0x4020F0) takes the camera and ends first person.
-            if player.first_person != 0 && self.play.script.as_ref().is_some_and(|l| l.look.is_some()) {
-                self.look.cancel(player, &mut self.play.particles, &mut self.play.specials);
-            }
-            if was_fp && player.first_person == 0 {
-                // Back behind him (state 5 resets the follow camera).
-                self.play.orig_cam = Some(ts2::camera::Camera::new(player));
-            }
+            // The mouse's whole units go to the first tick; the fraction carries over.
+            let mouse = if ticks > 0 && self.play.creatures.is_some() {
+                let m = self.fp_mouse.map(|v| v.trunc());
+                self.fp_mouse = [self.fp_mouse[0] - m[0], self.fp_mouse[1] - m[1]];
+                m.map(|v| v as i32)
+            } else {
+                [0; 2]
+            };
+            let pad = ts2::look::Pad {
+                // Deviation (mod): walking in first person, the keys move him; the mouse looks.
+                dpad: if fp_move { aim_bits } else { input.dpad | aim_bits },
+                stick: aim,
+                r1: keys.contains(&Key::KeyX),
+                r1_pressed,
+                l1_pressed: leaving_l1,
+                mouse,
+            };
+            // Deviation (mod): a play-as creature isn't Buzz: no helmet and arms;
+            // `[first_person]` can drop either.
+            let (helmet, arms) = match fp_mod {
+                _ if self.play_as.is_some() => (false, false),
+                Some(f) => (f.helmet, f.arms),
+                None => (true, true),
+            };
+            let fp_sounds = self.play.first_person_frame(ticks, pad, [!helmet, !arms]);
             if let Some(a) = self.audio.as_mut() {
-                for id in self.look.sounds.drain(..) {
+                for id in fp_sounds {
                     a.play_flat(id);
                 }
             }
@@ -1988,118 +1968,22 @@ impl Viewer {
                 .filter(|_| self.use_orig_cam && player.first_person == 0)
             {
                 _ if let Some(c) = scene_camera(self.play.script.as_deref()) => self.cam = c,
-                _ if player.first_person != 0 => {
-                    let e = ts2::look::FirstPerson::eye(player);
-                    self.cam.pos = game_to_world(e.map(|v| v as f32 / 32.0));
-                    let g = self.look.forward();
-                    let w = Vec3::new(g.x, -g.y, -g.z).normalize_or_zero();
-                    self.cam.yaw = w.x.atan2(-w.z);
-                    self.cam.pitch = w.y.clamp(-1.0, 1.0).asin();
-                }
+                _ if player.first_person != 0 => self.cam = ts2::view::first_person_view(player, &self.play.look),
                 Some(c) => self.cam = follow_view(c),
                 None => self.cam.pos = target - fwd * 4.5,
             }
             // Laser shots fired this frame hit before the creatures move (0x434990 runs in
             // Buzz's update, before 0x4086F0).
             let cam_game = world_to_game(self.cam.pos);
-            let shots: Vec<game::Shot> = player.shots.drain(..).collect();
-            if let Some(cr) = self.play.creatures.as_mut() {
-                let cg = Vec3::from(cam_game);
+            {
                 let f = self.cam.forward();
-                let cf = Vec3::new(f.x, -f.y, -f.z);
-                let mut sounds = Vec::new();
-                for shot in shots {
-                    // The arm's tip: ahead of his chest along the shot.
-                    let a = shot.yaw as f32 / 4096.0 * std::f32::consts::TAU;
-                    let mut muzzle = [shot.origin[0] + (a.sin() * 90.0 * 32.0) as i32, shot.origin[1], shot.origin[2] + (a.cos() * 90.0 * 32.0) as i32];
-                    // Deviation (mod): a weapon's shots leave its muzzle, as it was last drawn.
-                    let weapon = self.play_as.as_ref().and_then(|p| p.weapon.as_ref());
-                    if let Some(m) = weapon.and_then(|w| w.muzzle.get()) {
-                        muzzle = m.map(|v| (v * 32.0) as i32);
-                    }
-                    let slots: Vec<Vec3> = cr.slots.iter().map(|c| Vec3::from(c.pos.map(|v| v as f32 / 32.0))).collect();
-                    let visible = |i: usize| {
-                        let d = slots[i] - cg;
-                        d.dot(cf) > d.length() * 0.6
-                    };
-                    let events = self.play.lasers.fire(shot, muzzle, player, &self.play.world, cr, &visible);
-                    if weapon.is_some_and(|w| w.spec.shot == ts2::modding::ShotStyle::Bullet) {
-                        self.play.lasers.bulletize();
-                    }
-                    for ev in events {
-                        match ev {
-                            ts2::laser::Event::Sound(id, at) => sounds.push((id, at)),
-                            // 0x4A5D30's impact: a flash by kind, smoke off walls, five sparks.
-                            ts2::laser::Event::Impact { at, kind, wall, first_person } => {
-                                let (t, m) = match kind {
-                                    0 if first_person => (0xB, 5),
-                                    0 => (1, 2),
-                                    1 => (10, 5),
-                                    _ => (0x49, 2),
-                                };
-                                self.play.particles.spawn(at, t, m);
-                                if wall {
-                                    self.play.particles.spawn(at, 5, 2);
-                                }
-                                for _ in 0..5 {
-                                    if let Some(k) = self.play.particles.spawn(at, 4, 4) {
-                                        let r = self.play.particles.rand() as i32;
-                                        self.play.particles.slots[k].life = (r & 0xF) * 2 + 0x18;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // Discs (0x4A4960): at most 6 in flight (0x4A4910). Homing (0x47) at the
-                // nearest creature it can hit within 4096 units, or in first person the one
-                // targeted; else straight (0x48) at a third of full speed along the aim.
-                let disc_shots: Vec<game::Shot> = player.disc_shots.drain(..).collect();
-                for shot in disc_shots {
-                    if self.play.particles.discs_in_flight() >= 6 {
-                        continue;
-                    }
-                    let a = shot.yaw as f32 / 4096.0 * std::f32::consts::TAU;
-                    let muzzle = [
-                        shot.origin[0] + (a.sin() * 90.0 * 32.0) as i32,
-                        shot.origin[1],
-                        shot.origin[2] + (a.cos() * 90.0 * 32.0) as i32,
-                    ];
-                    let target = if shot.first_person {
-                        self.look.target
-                    } else {
-                        cr.disc_target(player.pos_obj())
-                    };
-                    let sin = |x: i32| ts2::script::sin_table(x);
-                    match target {
-                        Some(t) => {
-                            if let Some(k) =
-                                self.play.particles
-                                    .create(muzzle, [0, -2, 0], shot.yaw << 2, 0, 0, 0x47)
-                            {
-                                self.play.particles.slots[k].target = Some(t);
-                            }
-                        }
-                        None => {
-                            let flat = sin(shot.pitch + 0x400);
-                            let vel = [
-                                (sin(shot.yaw) * flat >> 14) / 3,
-                                -sin(shot.pitch) / 3,
-                                (sin(shot.yaw + 0x400) * flat >> 14) / 3,
-                            ];
-                            self.play.particles.create(muzzle, vel, 0, 0, 0, 0x48);
-                        }
-                    }
-                    sounds.push((0x54, player.pos_obj()));
-                    player.disc_ammo -= 1;
-                }
-                cr.sounds.extend(sounds);
+                // Deviation (mod): a weapon's shots leave its muzzle, as it was last drawn.
+                let weapon = self.play_as.as_ref().and_then(|p| p.weapon.as_ref());
+                let muzzle = weapon.and_then(|w| w.muzzle.get()).map(|m| m.map(|v| (v * 32.0) as i32));
+                let bullets = weapon.is_some_and(|w| w.spec.shot == ts2::modding::ShotStyle::Bullet);
+                self.play.shots_frame(Vec3::from(cam_game), Vec3::new(f.x, -f.y, -f.z), muzzle, bullets);
             }
-            for (at, t, m, angle) in player.effects.drain(..) {
-                if let Some(k) = self.play.particles.spawn(at, t, m) {
-                    self.play.particles.slots[k].angle = angle & 0xFFF;
-                }
-            }
+            let player = self.play.player.as_mut().expect("Buzz is in play");
             if std::mem::take(&mut player.rocket_lit) {
                 self.play.particles
                     .rocket_flames(player.pos_obj(), player.rocket);
@@ -2712,8 +2596,8 @@ impl Viewer {
         {
             let eye = self.interp.fp_eye.unwrap_or_else(|| ts2::look::FirstPerson::eye(p).map(|v| v as f32 / 32.0));
             let rad = |a: i32| (((a & 0xFFF) + 0x800) & 0xFFF) as f32 / 4096.0 * std::f32::consts::TAU - std::f32::consts::PI;
-            let yaw = rad(self.look.cam_yaw) + self.player_yaw_offset;
-            let (arm, held) = w.spec.view_matrices(w.hand_centre, rad(self.look.cam_pitch));
+            let yaw = rad(self.play.look.cam_yaw) + self.player_yaw_offset;
+            let (arm, held) = w.spec.view_matrices(w.hand_centre, rad(self.play.look.cam_pitch));
             if let Some(c) = &w.view_arm {
                 let ms = vec![Some(arm); c.nodes.len()];
                 scene::merge(&mut batches, scene::creature_batches_matrices(&self.ngn, c, eye, yaw, pa.scale, &ms));
@@ -2741,7 +2625,7 @@ impl Viewer {
             let r = f.cross(Vec3::Y).normalize_or_zero();
             let u = r.cross(f).normalize_or_zero();
             scene::merge(&mut batches, pk.sprite_batches(&self.ngn, world_to_game(self.cam.pos), to_game(r), to_game(u)));
-            scene::merge(&mut batches, pk.hook_batches(&self.ngn, &self.look.hooks, world_to_game(self.cam.pos), to_game(r), to_game(u)));
+            scene::merge(&mut batches, pk.hook_batches(&self.ngn, &self.play.look.hooks, world_to_game(self.cam.pos), to_game(r), to_game(u)));
             pk.apply(&mut self.play.specials);
             if pk.summary() != self.hud {
                 self.hud = pk.summary();
@@ -4815,26 +4699,13 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         }
     });
     // The laser beam's sprite (9 in the table 0x4EC0A4) and the arm pose table.
-    let beam_sprite = game_exe.as_ref().and_then(|e| ts2::pickups::sprite_def(e, 9)).and_then(|d| {
-        let name = format!("tex{:02}", d.texture);
-        let i = ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name))?;
-        let (w, h, _) = ngn.textures[i].dimensions()?;
-        let c = |k: usize| d.cells.get(k).map_or([0.0; 2], |c| [c[0] as f32, c[1] as f32]);
-        Some((i, [(w as f32).abs(), (h as f32).abs()], [d.size[0] as f32, d.size[1] as f32], [c(0), c(1), c(2)]))
-    });
+    let beam_sprite = game_exe.as_ref().and_then(|e| ts2::laser::beam_sprite(e, &ngn));
     let laser_pose = game_exe.as_ref().and_then(|e| e.at(0x4DF294, 32).ok()).map(|b| b.to_vec()).unwrap_or_default();
     let hud_sprites = game_exe.as_ref().zip(exe::level_number(level_path)).map(|(e, lv)| ts2::hud::sprite_table(e, lv)).unwrap_or_default();
     match start {
         Some(s) => println!("player start {:?}, facing {:.0} degrees (F to play, Shift+F to drop at camera)", s.pos, s.yaw_radians().to_degrees()),
         None => println!("no player start found (toy2.exe not next to data\\, or not a main level file)"),
     }
-    // Hook points (level.dat list 59) for the grappling hook's targets, on their floors.
-    let look = {
-        let mut fp = ts2::look::FirstPerson::default();
-        fp.hooks = play.level_lists.iter().find(|l| l.kind == 59).map(|l| l.points.clone()).unwrap_or_default();
-        fp.settle_hooks(&play.world);
-        fp
-    };
     let lamps = level_no.map_or_else(Default::default, |lv| ts2::flares::Lamps::new(lv, &play.level_lists));
     let mut viewer = Viewer {
         backdrop,
@@ -4901,7 +4772,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         hud_state: Default::default(),
         hud_sprites,
         hud_last: [0; 3],
-        look,
         look_pressed: false,
         board_pressed: false,
         r1_pressed: false,

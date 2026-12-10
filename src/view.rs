@@ -252,6 +252,14 @@ pub fn follow_view(c: &crate::camera::Camera) -> Camera {
     Camera { pos: game_to_world(c.position().to_array()), yaw: w.x.atan2(-w.z), pitch: w.y.clamp(-1.0, 1.0).asin() }
 }
 
+/// The view in first person: Buzz's eye, looking along the first-person aim.
+pub fn first_person_view(player: &game::Player, look: &crate::look::FirstPerson) -> Camera {
+    let e = crate::look::FirstPerson::eye(player);
+    let g = look.forward();
+    let w = Vec3::new(g.x, -g.y, -g.z).normalize_or_zero();
+    Camera { pos: game_to_world(e.map(|v| v as f32 / 32.0)), yaw: w.x.atan2(-w.z), pitch: w.y.clamp(-1.0, 1.0).asin() }
+}
+
 /// How far Buzz's drawn position closes on his real one a tick (see `Interp::smooth`): about
 /// a third of the speed's saw left, trailing him by a tick.
 pub const BUZZ_SMOOTH: f32 = 0.5;

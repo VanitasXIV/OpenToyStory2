@@ -16,6 +16,20 @@ use crate::game::{Player, Shot, World};
 use crate::scene::{self, Batch, Blend, GpuVertex};
 use glam::Vec3;
 
+/// The beam's sprite as `Lasers::beams_batches` takes it: sprite 9 of the table 0x4EC0A4 in
+/// the level's textures (its index, the texture's size, the sprite's size and its three cells).
+pub type BeamSprite = (usize, [f32; 2], [f32; 2], [[f32; 2]; 3]);
+
+/// The beam's sprite in this level, if its texture is there.
+pub fn beam_sprite(exe: &crate::formats::exe::Exe, ngn: &crate::formats::ngn::Ngn) -> Option<BeamSprite> {
+    let d = crate::pickups::sprite_def(exe, 9)?;
+    let name = format!("tex{:02}", d.texture);
+    let i = ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name))?;
+    let (w, h, _) = ngn.textures[i].dimensions()?;
+    let c = |k: usize| d.cells.get(k).map_or([0.0; 2], |c| [c[0] as f32, c[1] as f32]);
+    Some((i, [(w as f32).abs(), (h as f32).abs()], [d.size[0] as f32, d.size[1] as f32], [c(0), c(1), c(2)]))
+}
+
 /// One beam (0x2C bytes at 0x882970).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Beam {

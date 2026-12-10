@@ -190,8 +190,9 @@ src/
   exit_pose.rs        the level exit's "To infinity and beyond" pose
   play.rs             `Play`: the game's state (Buzz, world, pickups, creatures, specials, …)
                       built from a level's files (`Play::load`), and its steps: Buzz's ticks
-                      with boxes and the level script, the follow
-                      camera, the creatures with the level script's creature steps
+                      with boxes and the level script, first person, the follow camera, his
+                      shots (laser, discs), the creatures with the level script's creature
+                      steps
   collect.rs          a tick of the pickups against Buzz (0x440F70 / 0x4A0F80)
   tokens.rs           the token sequence: Buzz stops, the menu, the victory (0x4A0F80)
   bin/ts2-viewer.rs   the desktop game: wgpu renderer, winit window, rodio backend, and the

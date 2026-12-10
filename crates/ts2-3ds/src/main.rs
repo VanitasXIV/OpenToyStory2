@@ -48,7 +48,9 @@ fn main() {
         }
     };
     let exe = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok());
-    let level = level::build(&ngn);
+    // The laser beam's sprite sheet joins the textures uploaded.
+    let beam_sprite = exe.as_ref().and_then(|e| ts2::laser::beam_sprite(e, &ngn));
+    let level = level::build(&ngn, beam_sprite.map(|b| b.0).as_slice());
     let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
     drop((ngn, exe));
     for n in notes {
@@ -152,15 +154,27 @@ fn main() {
             }
             steer(&mut cam, &hid, held);
         } else {
-            let (input, camera) = play::input(&game, held, down, hid.circlepad_position(), &mut pressed);
+            // As the desktop runs them: Buzz's ticks, first person in place of the follow
+            // camera, then his shots, which hit before the creatures move.
+            let circle = hid.circlepad_position();
+            let (input, camera) = play::input(&game, held, down, circle, &mut pressed);
             let frame = game.buzz_frame(input, dt, camera);
+            let pad = play::look_pad(&game, held, circle, frame.ticks, &mut pressed);
+            // Sound isn't on the 3DS yet.
+            let _sounds = game.first_person_frame(frame.ticks, pad, [false; 2]);
             game.follow_camera(frame.ticks, ts2::camera::DISTANCE);
-            if let Some(p) = game.player.as_mut() {
-                // The laser isn't on the 3DS yet.
-                p.shots.clear();
+            if let Some(p) = &game.player {
+                if p.first_person != 0 {
+                    cam = ts2::view::first_person_view(p, &game.look);
+                } else if let Some(c) = &game.orig_cam {
+                    cam = ts2::view::follow_view(c);
+                }
             }
-            if let Some(c) = &game.orig_cam {
-                cam = ts2::view::follow_view(c);
+            let f = cam.forward();
+            game.shots_frame(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), glam29::Vec3::new(f.x, -f.y, -f.z), None, false);
+            // The beams fade tick by tick. (The impacts' particles aren't drawn here yet.)
+            for _ in 0..frame.ticks {
+                game.lasers.tick();
             }
         }
 
@@ -182,11 +196,23 @@ fn main() {
                 }
             }
         }
-        // Buzz, for now a box at his feet.
-        if let Some(p) = &game.player {
+        // Buzz, for now a box at his feet; in first person the eye is inside him.
+        if let Some(p) = game.player.as_ref().filter(|p| free || p.first_person == 0) {
             let mut info = buffer::Info::new();
             info.add(buffer::Buffer::new(&play::marker(p.pos.to_array())), attrs.permutation()).unwrap();
             bb_draws.push((Set::Near, None, Blend::Opaque, info));
+        }
+        // Laser beams, facing the camera.
+        // Thin, dark red and added on top: from behind Buzz the beam is mostly hidden by him, as
+        // on the desktop; the impact's flash is what shows (particles, not drawn here yet).
+        for b in game.lasers.beams_batches(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), beam_sprite) {
+            let v = level::vertices(&b);
+            if v.is_empty() {
+                continue;
+            }
+            let mut info = buffer::Info::new();
+            info.add(buffer::Buffer::new(&v), attrs.permutation()).unwrap();
+            bb_draws.push((Set::Near, b.texture, b.blend, info));
         }
 
         instance.render_frame_with(|mut frame| {

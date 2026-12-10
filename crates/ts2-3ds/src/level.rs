@@ -79,10 +79,11 @@ pub fn read(path: &Path) -> Result<(Ngn, usize), String> {
     Ok((ngn, bytes.len()))
 }
 
-/// The level's scenery and the textures it uses, ready for the GPU.
-pub fn build(ngn: &Ngn) -> Level {
+/// The level's scenery and the textures it uses, ready for the GPU, with the `extra` textures
+/// (by index) other things draw with.
+pub fn build(ngn: &Ngn, extra: &[usize]) -> Level {
     let (draws, billboards) = draws(ngn);
-    let used: std::collections::BTreeSet<usize> = draws.iter().filter_map(|d| d.texture).chain(billboards.iter().filter_map(|(_, b)| b.texture)).collect();
+    let used: std::collections::BTreeSet<usize> = draws.iter().filter_map(|d| d.texture).chain(billboards.iter().filter_map(|(_, b)| b.texture)).chain(extra.iter().copied()).collect();
     let images = ngn
         .textures
         .iter()
