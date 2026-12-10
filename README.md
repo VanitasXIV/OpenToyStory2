@@ -19,7 +19,7 @@
 | 0.2 | View helpers (camera, level batches, room culling, drawing between ticks) moved into the library (`src/view.rs`) | Done |
 | 0.3 | The engine's own input type and sound interface, in place of winit keys and rodio | In progress |
 | 0.4 | The game loop moved from `ts2-viewer` into the library | To do |
-| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the New 3DS | To do |
+| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the New 3DS | In progress: level 1 scenery drawn with a free camera |
 | 2 | Sound, menus, saves, performance; stereoscopic 3D | To do |
 
 The Windows version keeps working throughout: every change is checked against the upstream tests.

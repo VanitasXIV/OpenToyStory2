@@ -13,6 +13,17 @@ license = "MIT"
 [dependencies]
 ts2 = { path = "../..", default-features = false }
 ctru-rs = { git = "https://github.com/rust3ds/ctru-rs" }
+ctru-sys = { git = "https://github.com/rust3ds/ctru-rs" }
+citro3d = { git = "https://github.com/rust3ds/citro3d-rs" }
+citro3d-sys = { git = "https://github.com/rust3ds/citro3d-rs" }
+# citro3d's matrices take its own glam; the engine's maths use the workspace's.
+glam = "0.30"
+glam29 = { package = "glam", version = "0.29" }
+
+# citro3d-sys with its header patterns accepting Windows path separators (upstream matches
+# only `/`, so on Windows its bindings come out empty). See vendor/citro3d-sys/PATCHED.md.
+[patch."https://github.com/rust3ds/citro3d-rs"]
+citro3d-sys = { path = "vendor/citro3d-sys" }
 
 [package.metadata.cargo-3ds]
 romfs_dir = "romfs"

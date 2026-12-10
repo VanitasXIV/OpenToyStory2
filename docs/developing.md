@@ -193,6 +193,8 @@ src/
   bin/ts2-tool.rs     asset audit and exporters
 crates/launcher/      the launcher (`opents2`, egui)
 crates/editor/        the level editor, shown as the launcher's "Level Editor" section
+crates/ts2-3ds/       the Nintendo 3DS front end (its own workspace; see its README): level 1's
+                      scenery from the SD card, citro3d, a patched citro3d-sys in vendor/
 examples/             diagnostics (see Tools)
 tests/                integration tests against a real install
 mods/                 the example mods and the mod format's guide

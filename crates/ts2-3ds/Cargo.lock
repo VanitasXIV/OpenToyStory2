@@ -112,6 +112,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "citro3d"
+version = "0.1.0"
+source = "git+https://github.com/rust3ds/citro3d-rs#c86c611c50ff47d845901fc4cec9517cdf4fbb34"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "citro3d-macros",
+ "citro3d-sys",
+ "ctru-rs",
+ "ctru-sys",
+ "document-features",
+ "glam 0.30.10",
+ "libc",
+ "pin_array",
+]
+
+[[package]]
+name = "citro3d-macros"
+version = "0.1.0"
+source = "git+https://github.com/rust3ds/citro3d-rs#c86c611c50ff47d845901fc4cec9517cdf4fbb34"
+dependencies = [
+ "litrs 0.5.1",
+ "quote",
+]
+
+[[package]]
+name = "citro3d-sys"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "cc",
+ "ctru-sys",
+ "doxygen-rs",
+ "libc",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -157,6 +194,15 @@ dependencies = [
  "itertools 0.14.0",
  "libc",
  "which",
+]
+
+[[package]]
+name = "document-features"
+version = "0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
+dependencies = [
+ "litrs 1.1.0",
 ]
 
 [[package]]
@@ -227,6 +273,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,6 +345,18 @@ dependencies = [
  "cfg-if",
  "windows-link",
 ]
+
+[[package]]
+name = "litrs"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e4cf394bcd88ba72eb3b2862e21ef6458b0e1586654e213b0176e667bb9d19e"
+
+[[package]]
+name = "litrs"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "log"
@@ -427,6 +491,12 @@ checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
 dependencies = [
  "siphasher",
 ]
+
+[[package]]
+name = "pin_array"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d15269608f31190a1a44e7dbc8d6d95159676848a20109bb5f08213728eafc6"
 
 [[package]]
 name = "png"
@@ -865,7 +935,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "embed-resource",
- "glam",
+ "glam 0.29.3",
  "oxideav-mpeg12video",
  "png",
  "serde",
@@ -878,7 +948,12 @@ dependencies = [
 name = "ts2-3ds"
 version = "0.1.0"
 dependencies = [
+ "citro3d",
+ "citro3d-sys",
  "ctru-rs",
+ "ctru-sys",
+ "glam 0.29.3",
+ "glam 0.30.10",
  "ts2",
 ]
 

@@ -1,9 +1,15 @@
 # ts2-3ds: the Nintendo 3DS front end
 
 The engine library (`ts2`, without its `desktop` feature) built as 3DS homebrew with
-[ctru-rs](https://github.com/rust3ds/ctru-rs). For now it shows a console on the top screen,
-proving the engine runs on the console; the renderer (citro3d), sound (NDSP) and the game loop
-come next.
+[ctru-rs](https://github.com/rust3ds/ctru-rs) and [citro3d-rs](https://github.com/rust3ds/citro3d-rs).
+For now it loads level 1 from your own game files on the SD card and draws its static scenery
+on the top screen with a free camera; the bottom screen shows what the level costs (file,
+triangles, vertex and texture memory, linear memory left) and the frame rate. Billboards,
+special objects, creatures, Buzz, sound (NDSP) and the game loop come next.
+
+`vendor/citro3d-sys` is a copy of citro3d-sys with one fix so its bindings build on Windows;
+see `vendor/citro3d-sys/PATCHED.md`. The shaders in `shaders/` are assembled by `build.rs`
+with devkitPro's `picasso`.
 
 This crate is its own workspace, so desktop builds of the repository don't try to build it.
 
@@ -32,9 +38,38 @@ long path, Windows' linker may fail on file names: set `CARGO_TARGET_DIR` to a s
 
 ## Running
 
+The game files are never part of the build. Copy from your own install to the SD card:
+
+```
+sd:/3ds/ts2/toy2.exe
+sd:/3ds/ts2/data/level01/level.ngn
+```
+
+(`toy2.exe` gives Buzz's start, where the camera begins.) In Azahar the SD card is
+`%APPDATA%\Azahar\sdmc`.
+
 - **Emulator:** open the `.3dsx` in [Azahar](https://azahar-emu.org).
 - **3DS with homebrew (Luma3DS):** copy the `.3dsx` to `sd:/3ds/` and start it from the
   Homebrew Launcher. Or `cargo +nightly 3ds run --address <3ds ip>` sends it over Wi-Fi to the
   Homebrew Launcher waiting with Y (3dslink).
 
-START exits.
+Controls: circle pad moves (hold B to go faster), D-pad turns, L/R go down and up, Y shows or
+hides the low-detail mesh set, START exits.
+
+## Level 1, measured (Azahar 2127.1)
+
+| | |
+|---|---|
+| `level.ngn` | 7790 KB |
+| Static triangles drawn | 30 632 |
+| Vertex buffers | 2153 KB |
+| Textures (7, RGBA8, at most 256×256) | 1792 KB |
+| Linear memory used / left | 4201 KB / 26 991 KB |
+| Frame rate | 60 fps in Azahar; not yet measured on hardware |
+
+## Known limits of this first renderer
+
+- The low-detail set is drawn first without depth; the original clears depth between the two
+  sets instead (0x4CDDD0). Far scenery can overlap itself wrongly.
+- No billboards, special objects (doors, movers), creatures or Buzz yet; no room culling.
+- Textures are resized to powers of two (nearest) and kept at RGBA8.

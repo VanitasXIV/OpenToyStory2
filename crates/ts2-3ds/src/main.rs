@@ -1,30 +1,222 @@
-//! OpenToyStory2 on the Nintendo 3DS: for now a console on the top screen showing that the
-//! engine library runs here. The renderer (citro3d), sound (NDSP) and the game loop come next.
+//! OpenToyStory2 on the Nintendo 3DS: level 1's scenery, read from the player's own game files
+//! on the SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with
+//! citro3d on the top screen with a free camera. The bottom screen shows what it costs.
+//!
+//! Controls: circle pad moves, D-pad turns, L/R go down/up, Y toggles the low-detail set,
+//! START quits.
 
+mod level;
+
+use citro3d::math::{AspectRatio, ClipPlanes, Matrix4, Projection};
+use citro3d::render::{ClearFlags, DepthFormat, Target};
+use citro3d::{attrib, buffer, shader, texenv, texture};
 use ctru::prelude::*;
+use ctru::services::gfx::{RawFrameBuffer, Screen};
+use level::Set;
+use ts2::scene::Blend;
+
+static SHADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/level.shbin"));
+
+/// Where the game files go on the SD card.
+const GAME_DIR: &str = "sdmc:/3ds/ts2";
+const LEVEL: usize = 1;
+const SKY: u32 = 0x10_10_18_FF;
 
 fn main() {
     let apt = Apt::new().expect("APT");
     let mut hid = Hid::new().expect("HID");
     let gfx = Gfx::new().expect("graphics");
-    let _console = Console::new(gfx.top_screen.borrow_mut());
+    let _console = Console::new(gfx.bottom_screen.borrow_mut());
 
     println!("OpenToyStory2 for Nintendo 3DS");
-    println!("engine library: ts2 {}", env!("CARGO_PKG_VERSION"));
-    println!();
+    println!("loading level {LEVEL} from {GAME_DIR} ...");
+    let free_before = linear_free();
+    let level = match level::load(std::path::Path::new(GAME_DIR), LEVEL) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("\x1b[31mcould not load the level:\x1b[0m\n{e}");
+            println!("\nCopy your game's toy2.exe and data\\ folder to");
+            println!("{GAME_DIR}/ on the SD card.\n\nPress START to exit.");
+            wait_for_start(&apt, &mut hid, &gfx);
+            return;
+        }
+    };
+    println!("level.ngn       {:6} KB", level.file_bytes / 1024);
+    println!("triangles       {:6}", level.triangles());
+    println!("vertices        {:6} KB", level.vertex_bytes() / 1024);
+    println!("textures {:2}     {:6} KB", level.images.iter().flatten().count(), level.texture_bytes() / 1024);
 
-    // The engine's own tables and maths, running on the 3DS.
-    println!("{} campaign levels, e.g.:", ts2::campaign::LEVELS.len());
-    for l in ts2::campaign::LEVELS.iter().take(3) {
-        println!("  {:2} {}", l.number, l.name);
+    let mut instance = citro3d::Instance::new().expect("citro3d");
+    let mut top = gfx.top_screen.borrow_mut();
+    let RawFrameBuffer { width, height, .. } = top.raw_framebuffer();
+    let mut target = instance.render_target(width, height, top, Some(DepthFormat::Depth24Stencil8)).expect("render target");
+
+    let library = shader::Library::from_bytes(SHADER).expect("shader");
+    let program = shader::Program::new(library.get(0).unwrap()).expect("shader program");
+    let projection_uniform = program.get_vertex_uniform("projection").unwrap();
+
+    let mut attrs = attrib::Info::new();
+    attrs.add_loader(attrib::Register::V0, attrib::Format::Float, 3).unwrap();
+    attrs.add_loader(attrib::Register::V1, attrib::Format::Float, 2).unwrap();
+    attrs.add_loader(attrib::Register::V2, attrib::Format::UnsignedByte, 4).unwrap();
+
+    // GPU copies: one vertex buffer per draw, one texture per used level texture.
+    let draws: Vec<(level::Draw, buffer::Info)> = level
+        .draws
+        .into_iter()
+        .map(|mut d| {
+            let mut info = buffer::Info::new();
+            info.add(buffer::Buffer::new(&d.vertices), attrs.permutation()).unwrap();
+            d.vertices = Vec::new();
+            (d, info)
+        })
+        .collect();
+    let textures: Vec<Option<texture::Texture>> = level
+        .images
+        .iter()
+        .map(|img| {
+            let img = img.as_ref()?;
+            let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, texture::ColorFormat::Rgba8)).ok()?;
+            t.load_image(&img.tiled, texture::Face::default()).ok()?;
+            t.set_filter(texture::Filter::Linear, texture::Filter::Linear);
+            t.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
+            Some(t)
+        })
+        .collect();
+    drop(level.images);
+    println!("linear memory used {:5} KB", (free_before.saturating_sub(linear_free())) / 1024);
+    println!("linear memory free {:5} KB", linear_free() / 1024);
+    println!();
+    println!("circle pad move, D-pad turn");
+    println!("L/R down/up, Y far set, START quit");
+
+    let textured = texenv::TexEnv::new()
+        .src(texenv::Mode::BOTH, texenv::Source::Texture0, Some(texenv::Source::PrimaryColor), None)
+        .func(texenv::Mode::BOTH, texenv::CombineFunc::Modulate)
+        .scale(texenv::Mode::RGB, texenv::Scale::X2);
+    let untextured = texenv::TexEnv::new()
+        .src(texenv::Mode::BOTH, texenv::Source::PrimaryColor, None, None)
+        .func(texenv::Mode::BOTH, texenv::CombineFunc::Replace)
+        .scale(texenv::Mode::RGB, texenv::Scale::X2);
+
+    let (pos, yaw) = level.start.map_or(([0.0; 3], 0.0), |(p, y)| (p, y));
+    let mut cam = ts2::view::Camera { pos: glam29::Vec3::from(pos) + glam29::Vec3::new(0.0, 3.0, 0.0), yaw, pitch: -0.15 };
+    let mut show_far = true;
+    let mut frames = 0u32;
+    let mut last = std::time::Instant::now();
+
+    while apt.main_loop() {
+        hid.scan_input();
+        let held = hid.keys_held();
+        if hid.keys_down().contains(KeyPad::START) {
+            break;
+        }
+        if hid.keys_down().contains(KeyPad::Y) {
+            show_far = !show_far;
+        }
+        steer(&mut cam, &hid, held);
+
+        let projection: Matrix4 = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 }).into();
+        let view = Matrix4::from(to_c3d(cam.view()));
+        let mvp = projection * view;
+
+        instance.render_frame_with(|mut frame| {
+            target.clear(ClearFlags::ALL, SKY, 0);
+            frame.select_render_target(&target).unwrap();
+            frame.bind_program(&program);
+            frame.set_attr_info(&attrs);
+            frame.bind_vertex_uniform(projection_uniform, mvp);
+            for (d, info) in &draws {
+                if d.set == Set::Far && !show_far {
+                    continue;
+                }
+                match d.texture.and_then(|t| textures.get(t)?.as_ref()) {
+                    Some(t) => {
+                        frame.bind_texture(texture::Index::Texture0, t);
+                        frame.set_texenvs(&[textured]);
+                    }
+                    None => frame.set_texenvs(&[untextured]),
+                }
+                frame.set_cull_face(if d.two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
+                blend(d.blend, d.set);
+                let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, None);
+            }
+            frame
+        });
+
+        frames += 1;
+        if last.elapsed().as_secs() >= 2 {
+            let fps = frames as f32 / last.elapsed().as_secs_f32();
+            let p = ts2::view::world_to_game(cam.pos);
+            print!("\x1b[28;1H{fps:4.1} fps  at {:6.0} {:6.0} {:6.0} ", p[0], p[1], p[2]);
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            (frames, last) = (0, std::time::Instant::now());
+        }
     }
-    let cam = ts2::view::Camera { pos: ts2::view::game_to_world([1024.0, -512.0, 2048.0]), yaw: 0.5, pitch: -0.2 };
-    let f = cam.forward();
-    println!("camera forward: {:.3} {:.3} {:.3}", f.x, f.y, f.z);
-    println!("engine keys: {}", ts2::input::Key::ALL.len());
-    println!();
-    println!("Press START to exit.");
+}
 
+/// Free camera: circle pad walks along the view, the D-pad turns, L and R sink and rise.
+fn steer(cam: &mut ts2::view::Camera, hid: &Hid, held: KeyPad) {
+    let (cx, cy) = hid.circlepad_position();
+    let dead = |v: i16| if v.abs() < 20 { 0.0 } else { v as f32 / 156.0 };
+    let speed = if held.contains(KeyPad::B) { 0.5 } else { 0.15 };
+    let fwd = cam.forward();
+    let flat = glam29::Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+    let right = glam29::Vec3::new(-flat.z, 0.0, flat.x);
+    cam.pos += (flat * dead(cy) + right * dead(cx)) * speed;
+    if held.contains(KeyPad::R) {
+        cam.pos.y += speed;
+    }
+    if held.contains(KeyPad::L) {
+        cam.pos.y -= speed;
+    }
+    let turn = 0.035;
+    if held.contains(KeyPad::DPAD_LEFT) {
+        cam.yaw -= turn;
+    }
+    if held.contains(KeyPad::DPAD_RIGHT) {
+        cam.yaw += turn;
+    }
+    if held.contains(KeyPad::DPAD_UP) {
+        cam.pitch = (cam.pitch + turn).min(1.4);
+    }
+    if held.contains(KeyPad::DPAD_DOWN) {
+        cam.pitch = (cam.pitch - turn).max(-1.4);
+    }
+}
+
+/// Blending, depth writes and alpha test for a material's blend mode (0x4B6320). The original
+/// clears depth between the low-detail set and the detailed one, so the detailed set always
+/// covers it (0x4CDDD0); here the low-detail set, drawn first, neither tests nor writes depth.
+fn blend(b: Blend, set: Set) {
+    use ctru_sys::*;
+    let (src, dst, write) = match b {
+        Blend::Opaque => (GPU_ONE, GPU_ZERO, GPU_WRITE_ALL),
+        Blend::Alpha => (GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_WRITE_COLOR),
+        Blend::Additive => (GPU_SRC_ALPHA, GPU_ONE, GPU_WRITE_COLOR),
+        Blend::Darken => (GPU_ZERO, GPU_ONE_MINUS_SRC_COLOR, GPU_WRITE_COLOR),
+    };
+    unsafe {
+        match set {
+            Set::Far => citro3d_sys::C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR),
+            Set::Near => citro3d_sys::C3D_DepthTest(true, GPU_GREATER, write),
+        }
+        citro3d_sys::C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, src, dst, src, dst);
+        // Keyed texels (the PC textures' pure green) are cut out.
+        citro3d_sys::C3D_AlphaTest(true, GPU_GREATER, 0x10);
+    }
+}
+
+/// A matrix from the engine's glam to citro3d's.
+fn to_c3d(m: glam29::Mat4) -> glam::Mat4 {
+    glam::Mat4::from_cols_array(&m.to_cols_array())
+}
+
+fn linear_free() -> usize {
+    unsafe { ctru_sys::linearSpaceFree() as usize }
+}
+
+fn wait_for_start(apt: &Apt, hid: &mut Hid, gfx: &Gfx) {
     while apt.main_loop() {
         hid.scan_input();
         if hid.keys_down().contains(KeyPad::START) {
