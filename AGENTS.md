@@ -72,7 +72,7 @@ These come from the project retrospective (Dec 2026). Each one is a default, and
 - Commit messages go through a file (`git commit -F`), because PowerShell breaks multi-line `-m`.
 
 **Builds**
-- Build and test with `--target-dir target/claude`.
+- Build and test with `--target-dir target/agent`.
 - `target/release` is the owner's playable build. A running launcher or viewer locks it, and rebuilding it from another branch breaks it. Rebuild it only when asked.
 
 **Shell**
