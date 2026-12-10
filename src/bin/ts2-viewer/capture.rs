@@ -3,13 +3,13 @@
 
 use super::gamepad;
 use glam::Vec3;
-use winit::keyboard::KeyCode;
+use ts2::input::Key;
 
 /// One input, as the viewer received it (keys after the player's bindings).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ev {
-    Down(KeyCode),
-    Up(KeyCode),
+    Down(Key),
+    Up(Key),
     /// Left mouse button (fire).
     Lmb(bool),
     /// Right mouse button (look / orbit).
@@ -106,8 +106,8 @@ impl InputLog {
 }
 
 /// Keys a recording can hold, by winit name.
-const KEYS: &[KeyCode] = {
-    use KeyCode::*;
+const KEYS: &[Key] = {
+    use Key::*;
     &[
         KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
         Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
@@ -119,7 +119,7 @@ const KEYS: &[KeyCode] = {
     ]
 };
 
-pub fn key_code(name: &str) -> Option<KeyCode> {
+pub fn key_code(name: &str) -> Option<Key> {
     KEYS.iter().copied().find(|k| format!("{k:?}") == name)
 }
 
@@ -227,15 +227,15 @@ mod tests {
     fn recording_round_trips() {
         let mut log = InputLog::default();
         log.header.push(("level".into(), "data/level02/level.ngn".into()));
-        log.push(0, Ev::Down(KeyCode::KeyW));
+        log.push(0, Ev::Down(Key::KeyW));
         log.push(5, Ev::Move(1.0, 2.0));
         log.push(5, Ev::Move(0.5, -1.0));
         log.push(9, Ev::Lmb(true));
-        log.push(12, Ev::Up(KeyCode::KeyW));
+        log.push(12, Ev::Up(Key::KeyW));
         let (back, ticks) = InputLog::parse(&log.to_text(40)).unwrap();
         assert_eq!(ticks, 40);
         assert_eq!(back.header("level"), Some("data/level02/level.ngn"));
-        assert_eq!(back.events, vec![(0, Ev::Down(KeyCode::KeyW)), (5, Ev::Move(1.5, 1.0)), (9, Ev::Lmb(true)), (12, Ev::Up(KeyCode::KeyW))]);
+        assert_eq!(back.events, vec![(0, Ev::Down(Key::KeyW)), (5, Ev::Move(1.5, 1.0)), (9, Ev::Lmb(true)), (12, Ev::Up(Key::KeyW))]);
     }
 
     #[test]

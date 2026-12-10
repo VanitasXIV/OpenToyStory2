@@ -30,11 +30,13 @@ use ts2::formats::{anim, exe, ngn, packets};
 use ts2::{buzz, game};
 use ts2::scene::{self, Batch, GpuVertex};
 use ts2::view::*;
+use ts2::sound::{AudioBackend, OWNER_BUZZ, OWNER_CREATURES, OWNER_HUD, OWNER_OBJECT, Voice};
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
+use ts2::input::Key;
 use winit::window::{Window, WindowId};
 
 #[path = "ts2-viewer/capture.rs"]
@@ -509,16 +511,16 @@ impl Demo {
 
 /// The fixed keys behind the rows of `controls::ACTIONS`. Fire and the camera buttons have the
 /// original's own defaults (0x414F20); the others are the port's.
-const CONTROL_DEFAULTS: [KeyCode; 13] = [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD, KeyCode::Space, KeyCode::ControlLeft, KeyCode::KeyE, KeyCode::Delete, KeyCode::PageDown, KeyCode::KeyQ, KeyCode::KeyX, KeyCode::Escape, KeyCode::Backspace];
+const CONTROL_DEFAULTS: [Key; 13] = [Key::KeyW, Key::KeyS, Key::KeyA, Key::KeyD, Key::Space, Key::ControlLeft, Key::KeyE, Key::Delete, Key::PageDown, Key::KeyQ, Key::KeyX, Key::Escape, Key::Backspace];
 
 /// Keys a row can be put on, for saving them by name. 0x49C420 refuses the function keys, the
 /// arrows and Escape, so they aren't here.
-const BINDABLE: &[KeyCode] = &[
-    KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyF, KeyCode::KeyG, KeyCode::KeyH, KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyM,
-    KeyCode::KeyN, KeyCode::KeyO, KeyCode::KeyP, KeyCode::KeyQ, KeyCode::KeyR, KeyCode::KeyS, KeyCode::KeyT, KeyCode::KeyU, KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ,
-    KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
-    KeyCode::Space, KeyCode::Tab, KeyCode::ShiftLeft, KeyCode::ShiftRight, KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::Backspace, KeyCode::Delete,
-    KeyCode::Insert, KeyCode::Home, KeyCode::End, KeyCode::PageUp, KeyCode::PageDown, KeyCode::Comma, KeyCode::Period, KeyCode::Slash, KeyCode::Semicolon, KeyCode::Quote, KeyCode::BracketLeft, KeyCode::BracketRight,
+const BINDABLE: &[Key] = &[
+    Key::KeyA, Key::KeyB, Key::KeyC, Key::KeyD, Key::KeyE, Key::KeyF, Key::KeyG, Key::KeyH, Key::KeyI, Key::KeyJ, Key::KeyK, Key::KeyL, Key::KeyM,
+    Key::KeyN, Key::KeyO, Key::KeyP, Key::KeyQ, Key::KeyR, Key::KeyS, Key::KeyT, Key::KeyU, Key::KeyV, Key::KeyW, Key::KeyX, Key::KeyY, Key::KeyZ,
+    Key::Digit0, Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9,
+    Key::Space, Key::Tab, Key::ShiftLeft, Key::ShiftRight, Key::ControlLeft, Key::ControlRight, Key::AltLeft, Key::AltRight, Key::Backspace, Key::Delete,
+    Key::Insert, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Comma, Key::Period, Key::Slash, Key::Semicolon, Key::Quote, Key::BracketLeft, Key::BracketRight,
 ];
 
 /// Deviation (owner's request): windowed or fullscreen and the size, from the graphics page
@@ -632,7 +634,7 @@ fn controls_path() -> std::path::PathBuf {
 }
 
 /// The saved bindings (one key name a row; `-` for none), or the defaults.
-fn load_controls() -> ts2::controls::Binds<KeyCode> {
+fn load_controls() -> ts2::controls::Binds<Key> {
     let mut b = ts2::controls::Binds::new(CONTROL_DEFAULTS.to_vec());
     let Ok(text) = fs::read_to_string(controls_path()) else { return b };
     for (k, name) in text.lines().enumerate().take(CONTROL_DEFAULTS.len()) {
@@ -641,7 +643,7 @@ fn load_controls() -> ts2::controls::Binds<KeyCode> {
     b
 }
 
-fn save_controls(b: &ts2::controls::Binds<KeyCode>) {
+fn save_controls(b: &ts2::controls::Binds<Key>) {
     let text: String = b.keys.iter().map(|k| k.map_or("-".to_string(), |c| format!("{c:?}")) + "\n").collect();
     if let Err(e) = fs::write(controls_path(), text) {
         eprintln!("controls not saved: {e}");
@@ -649,153 +651,94 @@ fn save_controls(b: &ts2::controls::Binds<KeyCode>) {
 }
 
 /// A key's name for the controller page: lower case letters and digits only.
-fn key_label(c: KeyCode) -> String {
+fn key_label(c: Key) -> String {
     let s = format!("{c:?}");
     s.trim_start_matches("Key").trim_start_matches("Digit").chars().flat_map(|ch| if ch.is_uppercase() && !s.starts_with("Key") { vec![' ', ch.to_ascii_lowercase()] } else { vec![ch.to_ascii_lowercase()] }).collect::<String>().trim().to_string()
 }
 
-/// Sound output: the level's samples, mixed with the original's volume and pan.
-struct AudioOut {
+/// Sound output: the original's rules (`ts2::sound`) over rodio.
+type AudioOut = ts2::sound::Sound<RodioOut>;
+
+/// The desktop's audio backend: a rodio sink per voice, and the music's.
+struct RodioOut {
     _stream: rodio::OutputStream,
     handle: rodio::OutputStreamHandle,
-    bank: ts2::audio::SoundBank,
+    /// Voices started and not yet seen to end, with a looped voice's live gains.
+    sinks: std::collections::HashMap<Voice, (rodio::Sink, Option<Gains>)>,
+    next: Voice,
     music: Option<rodio::Sink>,
-    /// The sound level (0x5028C8): 1.0 at the default.
-    sfx: f32,
-    /// Buzz's voice channel: one voice line at a time (0x49EA60 / 0x4A3E60).
-    voice: Option<rodio::Sink>,
-    /// DirectSound buffers per sample slot (0x47DE50 loads six copies of each sample): a free
-    /// one plays; with all six busy, the one furthest through restarts.
-    buffers: std::collections::HashMap<u16, Vec<(rodio::Sink, std::time::Instant)>>,
-    /// Owned sounds (0x4A3980): one looping buffer per (slot, owner), stopped 16 ticks after
-    /// its owner last played it (0x4A3BE0).
-    owned: std::collections::HashMap<(u16, u32), (rodio::Sink, i32, Gains)>,
 }
 
-/// Ticks an owned sound keeps looping after the last time its owner played it.
-const OWNED_TICKS: i32 = 0x10;
-/// Owners of positional sounds: Buzz, things he moves (boxes, script objects), creatures.
-const OWNER_BUZZ: u32 = 0;
-const OWNER_OBJECT: u32 = 1;
-const OWNER_CREATURES: u32 = 2;
-/// The HUD's own sounds (owned sounds played with obj 0).
-const OWNER_HUD: u32 = u32::MAX;
-
-const BUFFERS_PER_SAMPLE: usize = 6;
-
-impl AudioOut {
-    fn play(&mut self, id: u16, voice: bool, owner: u32, rel: Vec3, right: Vec3, forward: Vec3) {
-        if voice && self.voice.as_ref().is_some_and(|v| !v.empty()) {
-            return;
-        }
-        let Some((_, vol, _)) = self.bank.sound(id) else { return };
-        let Some(slot) = self.bank.sound_slot(id) else { return };
-        let (l, r) = ts2::audio::positional(vol, rel, right, forward);
-        let (gl, gr) = self.bank.gains(l, r);
-        let (gl, gr) = (gl * self.sfx, gr * self.sfx);
-        if self.bank.is_owned(id) {
-            let key = (slot, owner);
-            // Played again: kept going, its balance following the owner (0x4A3980).
-            if let Some((s, t, g)) = self.owned.get_mut(&key)
-                && !s.empty()
-            {
-                *t = OWNED_TICKS;
-                g.set(gl, gr);
-                return;
-            }
-            let Some(sample) = self.bank.slot(slot) else { return };
-            let Ok(sink) = rodio::Sink::try_new(&self.handle) else { return };
-            let gains = Gains::default();
-            gains.set(gl, gr);
-            sink.append(Looped { data: std::sync::Arc::new(sample.data.clone()), rate: sample.rate, at: 0, gains: gains.clone() });
-            self.owned.insert(key, (sink, OWNED_TICKS, gains));
-            return;
-        }
-        if voice {
-            let Some(sample) = self.bank.slot(slot) else { return };
-            self.voice = self.emit(sample, gl, gr);
-        } else {
-            self.buffered(slot, gl, gr);
-        }
+impl RodioOut {
+    fn new(stream: rodio::OutputStream, handle: rodio::OutputStreamHandle) -> RodioOut {
+        RodioOut { _stream: stream, handle, sinks: Default::default(), next: 0, music: None }
     }
+}
 
-    /// An owned sound played with obj 0 (0x49E660 → 0x4A3980 at the table's two volumes):
-    /// one loop per owner, kept going while played again each tick.
-    fn play_owned_flat(&mut self, id: u16, owner: u32) {
-        let Some((_, l, r)) = self.bank.sound(id) else { return };
-        let Some(slot) = self.bank.sound_slot(id) else { return };
-        let (gl, gr) = self.bank.gains(l, r);
-        let (gl, gr) = (gl * self.sfx, gr * self.sfx);
-        if !self.bank.is_owned(id) {
-            self.buffered(slot, gl, gr);
-            return;
-        }
-        let key = (slot, owner);
-        if let Some((s, t, _)) = self.owned.get_mut(&key)
-            && !s.empty()
-        {
-            *t = OWNED_TICKS;
-            return;
-        }
-        let Some(sample) = self.bank.slot(slot) else { return };
-        let Ok(sink) = rodio::Sink::try_new(&self.handle) else { return };
-        let gains = Gains::default();
-        gains.set(gl, gr);
-        sink.append(Looped { data: std::sync::Arc::new(sample.data.clone()), rate: sample.rate, at: 0, gains: gains.clone() });
-        self.owned.insert(key, (sink, OWNED_TICKS, gains));
-    }
-
-    /// A sound with no position (PlaySound with obj 0: 0x4A37E0), at its two table volumes.
-    fn play_flat(&mut self, id: u16) {
-        let Some((_, l, r)) = self.bank.sound(id) else { return };
-        let Some(slot) = self.bank.sound_slot(id) else { return };
-        let (gl, gr) = self.bank.gains(l, r);
-        let (gl, gr) = (gl * self.sfx, gr * self.sfx);
-        self.buffered(slot, gl, gr);
-    }
-
-    /// A sample slot played at a position (0x4A3810), as jingle steps do.
-    fn play_slot(&mut self, slot: u16, vol: i32, rel: Vec3, right: Vec3, forward: Vec3) {
-        let (l, r) = ts2::audio::positional(vol, rel, right, forward);
-        let (gl, gr) = self.bank.gains(l, r);
-        let (gl, gr) = (gl * self.sfx, gr * self.sfx);
-        self.buffered(slot, gl, gr);
-    }
-
-    /// 0x4A3BE0 for `ticks` ticks: owned sounds not played again stop.
-    fn tick_owned(&mut self, ticks: i32) {
-        self.owned.retain(|_, (s, t, _)| {
-            *t -= ticks;
-            if *t <= 0 {
-                s.stop();
-            }
-            *t > 0
-        });
-    }
-
-    /// Plays `slot` on one of its six buffers, as 0x47DE50 picks them.
-    fn buffered(&mut self, slot: u16, gl: f32, gr: f32) {
-        let Some(sample) = self.bank.slot(slot) else { return };
-        let Some(sink) = self.emit(sample, gl, gr) else { return };
-        let now = std::time::Instant::now();
-        let bufs = self.buffers.entry(slot).or_default();
-        bufs.retain(|(s, _)| !s.empty());
-        if bufs.len() >= BUFFERS_PER_SAMPLE
-            && let Some(k) = (0..bufs.len()).min_by_key(|&k| bufs[k].1)
-        {
-            bufs.swap_remove(k).0.stop();
-        }
-        bufs.push((sink, now));
-    }
-
-    fn emit(&self, sample: &ts2::audio::Sample, gl: f32, gr: f32) -> Option<rodio::Sink> {
-        if gl.max(gr) < 1e-3 {
-            return None;
-        }
-        let stereo: Vec<i16> = sample.data.iter().flat_map(|&s| [(s as f32 * gl) as i16, (s as f32 * gr) as i16]).collect();
+impl AudioBackend for RodioOut {
+    fn start(&mut self, sample: &ts2::audio::Sample, gains: [f32; 2], looped: bool) -> Option<Voice> {
+        // Ended voices go (dropping a finished sink changes nothing).
+        self.sinks.retain(|_, (s, _)| !s.empty());
         let sink = rodio::Sink::try_new(&self.handle).ok()?;
-        sink.append(rodio::buffer::SamplesBuffer::new(2, sample.rate, stereo));
-        Some(sink)
+        let live = if looped {
+            let g = Gains::default();
+            g.set(gains[0], gains[1]);
+            sink.append(Looped { data: std::sync::Arc::new(sample.data.clone()), rate: sample.rate, at: 0, gains: g.clone() });
+            Some(g)
+        } else {
+            let stereo: Vec<i16> = sample.data.iter().flat_map(|&s| [(s as f32 * gains[0]) as i16, (s as f32 * gains[1]) as i16]).collect();
+            sink.append(rodio::buffer::SamplesBuffer::new(2, sample.rate, stereo));
+            None
+        };
+        self.next += 1;
+        self.sinks.insert(self.next, (sink, live));
+        Some(self.next)
+    }
+
+    fn set_gains(&mut self, voice: Voice, gains: [f32; 2]) {
+        if let Some((_, Some(g))) = self.sinks.get(&voice) {
+            g.set(gains[0], gains[1]);
+        }
+    }
+
+    fn stop(&mut self, voice: Voice) {
+        if let Some((s, _)) = self.sinks.remove(&voice) {
+            s.stop();
+        }
+    }
+
+    fn playing(&self, voice: Voice) -> bool {
+        self.sinks.get(&voice).is_some_and(|(s, _)| !s.empty())
+    }
+
+    fn start_music(&mut self, pcm: ts2::music::Pcm, volume: f32) -> Result<(), String> {
+        let sink = rodio::Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
+        sink.set_volume(volume);
+        sink.append(rodio::buffer::SamplesBuffer::new(pcm.channels, pcm.rate, pcm.samples).repeat_infinite());
+        self.music = Some(sink);
+        Ok(())
+    }
+
+    fn pause_music(&mut self) {
+        if let Some(m) = self.music.as_ref() {
+            m.pause();
+        }
+    }
+
+    fn resume_music(&mut self) {
+        if let Some(m) = self.music.as_ref() {
+            m.play();
+        }
+    }
+
+    fn music_volume(&self) -> Option<f32> {
+        self.music.as_ref().map(|m| m.volume())
+    }
+
+    fn set_music_volume(&mut self, volume: f32) {
+        if let Some(m) = self.music.as_ref() {
+            m.set_volume(volume);
+        }
     }
 }
 
@@ -885,7 +828,7 @@ struct Viewer {
     /// The abilities the level's gates were last set up for (0x4A2080).
     abilities_shown: u8,
     use_orig_cam: bool,
-    keys: std::collections::HashSet<KeyCode>,
+    keys: std::collections::HashSet<Key>,
     /// The controller, and those plugged in (none in `--shot`, which simulates one).
     pad: gamepad::Pad,
     controllers: Option<gamepad::Controllers>,
@@ -1024,7 +967,7 @@ struct Viewer {
     gamma: i32,
     /// The animated textures option (0x508D70 bit 2).
     animated_textures: bool,
-    controls: ts2::controls::Binds<KeyCode>,
+    controls: ts2::controls::Binds<Key>,
     /// The attract demo's recorded pad (0x52B820): words, read position, ticks left, last bits.
     demo: Option<Demo>,
     /// Loaded by the front end for the scene about to start.
@@ -1050,7 +993,7 @@ struct Viewer {
     game_cam: Option<Camera>,
     /// F8: the director camera (the drawn view, flown with I/J/K/L, U/O, right-drag).
     director: bool,
-    director_keys: std::collections::HashSet<KeyCode>,
+    director_keys: std::collections::HashSet<Key>,
     /// F10 or `hud:off`: no HUD drawn.
     hide_hud: bool,
     /// An Alt key is held (for Alt+Enter).
@@ -1619,7 +1562,7 @@ impl Viewer {
         );
     }
 
-    fn held(&self, k: KeyCode) -> bool {
+    fn held(&self, k: Key) -> bool {
         self.keys.contains(&k)
     }
 
@@ -1642,9 +1585,9 @@ impl Viewer {
     }
 
     /// The controller page waiting for a key (0x49C420): takes `raw`, true if it did.
-    fn capture_key(&mut self, raw: KeyCode) -> bool {
+    fn capture_key(&mut self, raw: Key) -> bool {
         let Some(row) = self.front.as_ref().and_then(|f| f.state.capturing()) else { return false };
-        if raw == KeyCode::Escape {
+        if raw == Key::Escape {
             if let Some(f) = self.front.as_mut() {
                 f.state.capture_cancelled();
             }
@@ -1666,13 +1609,13 @@ impl Viewer {
         use ts2::frontend::Pad;
         let Some(p) = self.pause.as_mut() else { return };
         let bits = [
-            (&[KeyCode::ArrowUp, KeyCode::KeyW][..], Pad::UP),
-            (&[KeyCode::ArrowDown, KeyCode::KeyS], Pad::DOWN),
-            (&[KeyCode::ArrowLeft, KeyCode::KeyA], Pad::LEFT),
-            (&[KeyCode::ArrowRight, KeyCode::KeyD], Pad::RIGHT),
-            (&[KeyCode::Space, KeyCode::Enter, KeyCode::NumpadEnter], Pad::JUMP),
-            (&[KeyCode::Backspace], Pad::CANCEL),
-            (&[KeyCode::Escape, KeyCode::F2], Pad::START),
+            (&[Key::ArrowUp, Key::KeyW][..], Pad::UP),
+            (&[Key::ArrowDown, Key::KeyS], Pad::DOWN),
+            (&[Key::ArrowLeft, Key::KeyA], Pad::LEFT),
+            (&[Key::ArrowRight, Key::KeyD], Pad::RIGHT),
+            (&[Key::Space, Key::Enter, Key::NumpadEnter], Pad::JUMP),
+            (&[Key::Backspace], Pad::CANCEL),
+            (&[Key::Escape, Key::F2], Pad::START),
         ];
         let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k) || self.pad.holds(*k))).fold(0, |a, (_, b)| a | b));
         self.pause_acc += dt;
@@ -1691,16 +1634,16 @@ impl Viewer {
                 }
                 Out::Resume => {
                     self.pause = None;
-                    if let Some(m) = self.audio.as_ref().and_then(|a| a.music.as_ref()) {
-                        m.play();
+                    if let Some(a) = self.audio.as_mut() {
+                        a.backend.resume_music();
                     }
                     self.last = Instant::now();
                     return;
                 }
                 Out::ExitLevel => {
                     self.pause = None;
-                    if let Some(m) = self.audio.as_ref().and_then(|a| a.music.as_ref()) {
-                        m.play();
+                    if let Some(a) = self.audio.as_mut() {
+                        a.backend.resume_music();
                     }
                     if self.front.is_some() {
                         self.level_ended = true;
@@ -1729,10 +1672,8 @@ impl Viewer {
         let (m, s) = self.volumes;
         if let Some(a) = self.audio.as_mut() {
             a.sfx = (SFX[s.clamp(0, 10) as usize] * 3 / 2) as f32 / 96.0;
-            if let Some(music) = a.music.as_ref()
-                && music.volume() > 0.0
-            {
-                music.set_volume((MUSIC[m.clamp(0, 10) as usize] * 2 / 3) as f32 / 96.0);
+            if a.backend.music_volume().is_some_and(|v| v > 0.0) {
+                a.backend.set_music_volume((MUSIC[m.clamp(0, 10) as usize] * 2 / 3) as f32 / 96.0);
             }
         }
     }
@@ -1789,7 +1730,7 @@ impl Viewer {
         }
     }
 
-    fn pad_pressed(&mut self, keys: Vec<KeyCode>) {
+    fn pad_pressed(&mut self, keys: Vec<Key>) {
         for k in keys {
             // `fire_held` is the keyboard's and the mouse's.
             let fire = self.fire_held;
@@ -1816,9 +1757,7 @@ impl Viewer {
             self.pause = Some(ts2::pause::Pause::new(self.volumes.0, self.volumes.1));
             if let Some(a) = self.audio.as_mut() {
                 a.play_flat(0x3D);
-                if let Some(m) = a.music.as_ref() {
-                    m.pause();
-                }
+                a.backend.pause_music();
             }
         }
         if self.pause.is_some() {
@@ -1831,12 +1770,12 @@ impl Viewer {
                 d.acc -= 1.0 / 30.0;
                 d.step();
             }
-            for (bit, key) in [(0x10, KeyCode::KeyW), (0x40, KeyCode::KeyS), (0x80, KeyCode::KeyA), (0x20, KeyCode::KeyD), (0x4000, KeyCode::Space), (0x2000, KeyCode::KeyE)] {
+            for (bit, key) in [(0x10, Key::KeyW), (0x40, Key::KeyS), (0x80, Key::KeyA), (0x20, Key::KeyD), (0x4000, Key::Space), (0x2000, Key::KeyE)] {
                 let on = d.pad & bit != 0;
                 if on && !self.keys.contains(&key) {
                     match key {
-                        KeyCode::Space => self.jump_pressed = true,
-                        KeyCode::KeyE => self.stomp_pressed = true,
+                        Key::Space => self.jump_pressed = true,
+                        Key::KeyE => self.stomp_pressed = true,
                         _ => {}
                     }
                 }
@@ -1877,14 +1816,14 @@ impl Viewer {
         }
         self.front_update(dt);
         // The keyboard and the controller together.
-        let keys: std::collections::HashSet<KeyCode> = self.keys.iter().copied().chain(self.pad.held()).collect();
+        let keys: std::collections::HashSet<Key> = self.keys.iter().copied().chain(self.pad.held()).collect();
         let sticks = self.pad.state();
         let fwd = self.cam.forward();
         let right = fwd.cross(Vec3::Y).normalize_or_zero();
         if let Some(player) = self.player.as_mut().filter(|_| self.pause.is_none()) {
             // The keys as d-pad bits; the heading from them and the camera-to-Buzz angle as
             // the original reads a keyboard (0x414AF0 → 0x433F40).
-            let dpad = [(KeyCode::KeyW, game::pad::UP), (KeyCode::KeyS, game::pad::DOWN), (KeyCode::KeyA, game::pad::LEFT), (KeyCode::KeyD, game::pad::RIGHT)]
+            let dpad = [(Key::KeyW, game::pad::UP), (Key::KeyS, game::pad::DOWN), (Key::KeyA, game::pad::LEFT), (Key::KeyD, game::pad::RIGHT)]
                 .iter()
                 .filter(|(k, _)| keys.contains(k))
                 .fold(0, |acc, (_, b)| acc | b);
@@ -1915,7 +1854,7 @@ impl Viewer {
                 // Space used on the speech box mustn't make Buzz jump when it closes.
                 self.jump_blocked = true;
             }
-            if !keys.contains(&KeyCode::Space) {
+            if !keys.contains(&Key::Space) {
                 self.jump_blocked = false;
             }
             let move_xz = if talking { [0.0; 2] } else { move_xz };
@@ -1958,15 +1897,15 @@ impl Viewer {
             let input = game::Input {
                 move_xz,
                 jump: free && std::mem::take(&mut self.jump_pressed),
-                jump_held: free && keys.contains(&KeyCode::Space),
+                jump_held: free && keys.contains(&Key::Space),
                 stomp: !talking && std::mem::take(&mut self.stomp_pressed),
-                stomp_held: !talking && keys.contains(&KeyCode::KeyE),
+                stomp_held: !talking && keys.contains(&Key::KeyE),
                 // Deviation (mod): a play-as mod with `laser = false` has no firing, charging
                 // or first-person mode.
                 fire: !talking && std::mem::take(&mut self.fire_pressed) && !no_laser,
-                fire_held: !talking && (self.fire_held || self.pad.holds(KeyCode::ControlLeft)) && !no_laser,
+                fire_held: !talking && (self.fire_held || self.pad.holds(Key::ControlLeft)) && !no_laser,
                 look: !talking && player.first_person == 0 && self.look_pressed && !no_look,
-                dpad: [(KeyCode::KeyW, game::pad::UP), (KeyCode::KeyS, game::pad::DOWN), (KeyCode::KeyA, game::pad::LEFT), (KeyCode::KeyD, game::pad::RIGHT)]
+                dpad: [(Key::KeyW, game::pad::UP), (Key::KeyS, game::pad::DOWN), (Key::KeyA, game::pad::LEFT), (Key::KeyD, game::pad::RIGHT)]
                     .iter()
                     .filter(|(k, _)| keys.contains(k))
                     .fold(0, |acc, (_, b)| acc | b),
@@ -1987,7 +1926,7 @@ impl Viewer {
                 c.passive = !self.active_camera;
                 // Deviation: the right stick swings the camera round him.
                 c.orbit = if game::stick_bits([sticks.right[0], 0]) == 0 { 0 } else { ts2::look::stick_share(sticks.right[0]) * sticks.right[0].signum() * ORBIT / 0x100 };
-                c.pad = [(KeyCode::KeyW, 0x10), (KeyCode::KeyS, 0x40), (KeyCode::KeyA, 0x80), (KeyCode::KeyD, 0x20), (KeyCode::Delete, 0x100), (KeyCode::PageDown, 0x200), (KeyCode::Backspace, 0x1000)]
+                c.pad = [(Key::KeyW, 0x10), (Key::KeyS, 0x40), (Key::KeyA, 0x80), (Key::KeyD, 0x20), (Key::Delete, 0x100), (Key::PageDown, 0x200), (Key::Backspace, 0x1000)]
                     .iter()
                     .filter(|(k, _)| keys.contains(k))
                     .fold(0, |a, (_, b)| a | b);
@@ -2046,7 +1985,7 @@ impl Viewer {
                         // Deviation (mod): walking in first person, the keys move him; the mouse looks.
                         dpad: if fp_move { aim_bits } else { input.dpad | aim_bits },
                         stick: aim,
-                        r1: keys.contains(&KeyCode::KeyX),
+                        r1: keys.contains(&Key::KeyX),
                         r1_pressed: r1_pressed && t == 0,
                         l1_pressed: leaving_l1 && t == 0,
                         mouse: if t == 0 {
@@ -2977,18 +2916,18 @@ impl Viewer {
         } else if self.front.is_none() {
             let mut v = Vec3::ZERO;
             for (k, d) in [
-                (KeyCode::KeyW, fwd),
-                (KeyCode::KeyS, -fwd),
-                (KeyCode::KeyD, right),
-                (KeyCode::KeyA, -right),
-                (KeyCode::Space, Vec3::Y),
-                (KeyCode::ControlLeft, -Vec3::Y),
+                (Key::KeyW, fwd),
+                (Key::KeyS, -fwd),
+                (Key::KeyD, right),
+                (Key::KeyA, -right),
+                (Key::Space, Vec3::Y),
+                (Key::ControlLeft, -Vec3::Y),
             ] {
                 if self.keys.contains(&k) {
                     v += d;
                 }
             }
-            let speed = if self.held(KeyCode::ShiftLeft) { 40.0 } else { 8.0 };
+            let speed = if self.held(Key::ShiftLeft) { 40.0 } else { 8.0 };
             self.cam.pos += v.normalize_or_zero() * speed * dt;
         }
         self.apply_view(dt);
@@ -3474,11 +3413,11 @@ impl Viewer {
             return;
         };
         let (g, yaw) = match self.start {
-            Some(s) if !self.held(KeyCode::ShiftLeft) => (Vec3::from(s.pos), s.angle as i32),
+            Some(s) if !self.held(Key::ShiftLeft) => (Vec3::from(s.pos), s.angle as i32),
             _ => (Vec3::from(world_to_game(self.cam.pos + self.cam.forward() * 3.0)), 0),
         };
         let feet = match self.start {
-            Some(_) if !self.held(KeyCode::ShiftLeft) => self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)),
+            Some(_) if !self.held(Key::ShiftLeft) => self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)),
             _ => self.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z)),
         };
         let mut player = game::Player::new(feet);
@@ -3513,10 +3452,10 @@ impl Viewer {
     }
 
     /// A key pressed; true to close the window.
-    fn key(&mut self, code: KeyCode) -> bool {
+    fn key(&mut self, code: Key) -> bool {
         // A movie playing: jump, Enter or Escape skips it.
         if self.movie.is_some() {
-            self.movie_skip |= matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape);
+            self.movie_skip |= matches!(code, Key::Space | Key::Enter | Key::NumpadEnter | Key::Escape);
             return false;
         }
         // The attract demo ends at the first button (0x52AD84).
@@ -3529,7 +3468,7 @@ impl Viewer {
             return false;
         }
         // Start: Escape, or F2 as in the original's default keys (0x49C420).
-        if self.player.is_some() && matches!(code, KeyCode::Escape | KeyCode::F2) {
+        if self.player.is_some() && matches!(code, Key::Escape | Key::F2) {
             self.pause_pressed = true;
             return false;
         }
@@ -3538,67 +3477,69 @@ impl Viewer {
         // title closes the window.
         if let Some(f) = &self.front {
             match f.state.screen {
-                ts2::frontend::Screen::Title if code == KeyCode::Escape => return true,
-                ts2::frontend::Screen::Play(_) if code == KeyCode::KeyF => {}
+                ts2::frontend::Screen::Title if code == Key::Escape => return true,
+                ts2::frontend::Screen::Play(_) if code == Key::KeyF => {}
                 ts2::frontend::Screen::Play(_) => {}
                 _ => return false,
             }
-            if matches!(code, KeyCode::Escape | KeyCode::KeyF) {
+            if matches!(code, Key::Escape | Key::KeyF) {
                 return false;
             }
         }
         match code {
-            KeyCode::Escape => return true,
-            KeyCode::KeyP => self.place_creature(),
-            KeyCode::KeyF => self.toggle_play(),
-            KeyCode::Space if self.player.is_some() => self.jump_pressed = true,
+            Key::Escape => return true,
+            Key::KeyP => self.place_creature(),
+            Key::KeyF => self.toggle_play(),
+            Key::Space if self.player.is_some() => self.jump_pressed = true,
             // Circle (stomp). The original's keyboard default is F, which toggles play mode here.
-            KeyCode::KeyE if self.player.is_some() => self.stomp_pressed = true,
-            KeyCode::KeyQ if self.player.is_some() => self.look_pressed = true,
-            KeyCode::KeyB if self.player.is_some() => self.board_pressed = true,
+            Key::KeyE if self.player.is_some() => self.stomp_pressed = true,
+            Key::KeyQ if self.player.is_some() => self.look_pressed = true,
+            Key::KeyB if self.player.is_some() => self.board_pressed = true,
             // The fire row's key (the mouse button does the same).
-            KeyCode::ControlLeft if self.player.is_some() => {
+            Key::ControlLeft if self.player.is_some() => {
                 self.fire_held = true;
                 self.fire_pressed = true;
             }
-            KeyCode::KeyX if self.player.is_some() => self.r1_pressed = true,
+            Key::KeyX if self.player.is_some() => self.r1_pressed = true,
             // Menu navigation (the token menu).
-            KeyCode::KeyW if self.player.is_some() => self.menu_nav = -1,
-            KeyCode::KeyS if self.player.is_some() => self.menu_nav = 1,
-            KeyCode::Digit0 if self.player.is_some() => {
+            Key::KeyW if self.player.is_some() => self.menu_nav = -1,
+            Key::KeyS if self.player.is_some() => self.menu_nav = 1,
+            Key::Digit0 if self.player.is_some() => {
                 self.anim_preview = None;
                 println!("Buzz animations from the original move table");
             }
-            KeyCode::KeyR if self.player.is_some() => {
+            Key::KeyR if self.player.is_some() => {
                 self.player_yaw_offset = (self.player_yaw_offset + std::f32::consts::FRAC_PI_2) % std::f32::consts::TAU;
                 println!("player model turned to {:.0} degrees", self.player_yaw_offset.to_degrees());
             }
-            KeyCode::KeyM => {
-                if let Some(music) = self.audio.as_ref().and_then(|a| a.music.as_ref()) {
-                    let muted = music.volume() > 0.0;
-                    music.set_volume(if muted { 0.0 } else { 0.5 });
+            Key::KeyM => {
+                if let Some(a) = self.audio.as_mut()
+                    && let Some(v) = a.backend.music_volume()
+                {
+                    let muted = v > 0.0;
+                    a.backend.set_music_volume(if muted { 0.0 } else { 0.5 });
                     println!("music {}", if muted { "muted" } else { "on" });
                 }
             }
-            KeyCode::KeyV => {
+            Key::KeyV => {
                 self.use_orig_cam = !self.use_orig_cam;
                 println!("{}", if self.use_orig_cam { "original camera" } else { "free follow camera (right-drag to orbit)" });
             }
-            KeyCode::KeyK => {
+            Key::KeyK => {
                 self.show_collision = !self.show_collision;
                 println!("collision overlay {}", if self.show_collision { "shown" } else { "hidden" });
             }
-            KeyCode::KeyN => {
+            Key::KeyN => {
                 self.show_spawns = !self.show_spawns;
                 println!("spawns {}", if self.show_spawns { "shown" } else { "hidden" });
             }
-            KeyCode::Tab => {
+            Key::Tab => {
                 self.creature_idx = (self.creature_idx + 1) % self.ngn.creatures.len().max(1);
                 self.anim_idx = self.creature_anim.get(self.creature_idx).copied().unwrap_or(0);
                 self.status();
             }
-            KeyCode::BracketRight | KeyCode::BracketLeft => {
-                let step = if code == KeyCode::BracketRight { 1 } else { n_anims - 1 };
+            Key::BracketRight | Key::BracketLeft => {
+                let step = if code == Key::BracketRight { 1 } else { n_anims - 1 };
                 self.anim_idx = (self.anim_idx + step) % n_anims;
                 self.anim_time = 0.0;
                 if self.player.is_some() {
@@ -3606,13 +3547,13 @@ impl Viewer {
                 }
                 self.status();
             }
-            KeyCode::Period => self.speed = (self.speed * 2.0).min(8.0),
-            KeyCode::Comma => self.speed = (self.speed / 2.0).max(0.125),
-            KeyCode::KeyC => {
+            Key::Period => self.speed = (self.speed * 2.0).min(8.0),
+            Key::Comma => self.speed = (self.speed / 2.0).max(0.125),
+            Key::KeyC => {
                 self.color_mode = (self.color_mode + 1) % 3;
                 self.status();
             }
-            KeyCode::KeyT => {
+            Key::KeyT => {
                 self.alpha_test = !self.alpha_test;
                 self.status();
             }
@@ -3667,15 +3608,15 @@ impl Viewer {
     /// Capture tools' keys, before the player's bindings: F7 prints the view, F8 the director
     /// camera, F9 stops an input recording, F10 hides the HUD; while directing, I/J/K/L,
     /// U/O and right Shift fly it. True when the key was theirs.
-    fn tool_key(&mut self, raw: KeyCode, down: bool, repeat: bool) -> bool {
+    fn tool_key(&mut self, raw: Key, down: bool, repeat: bool) -> bool {
         // F11 or Alt+Enter: borderless fullscreen on the window's monitor, or back.
-        if raw == KeyCode::F11 || (self.alt_held && matches!(raw, KeyCode::Enter | KeyCode::NumpadEnter)) {
+        if raw == Key::F11 || (self.alt_held && matches!(raw, Key::Enter | Key::NumpadEnter)) {
             if down && !repeat {
                 self.toggle_fullscreen();
             }
             return true;
         }
-        const FLY: [KeyCode; 7] = [KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyU, KeyCode::KeyO, KeyCode::ShiftRight];
+        const FLY: [Key; 7] = [Key::KeyI, Key::KeyJ, Key::KeyK, Key::KeyL, Key::KeyU, Key::KeyO, Key::ShiftRight];
         if self.director && FLY.contains(&raw) {
             if down {
                 self.director_keys.insert(raw);
@@ -3684,22 +3625,22 @@ impl Viewer {
             }
             return true;
         }
-        if !matches!(raw, KeyCode::F7 | KeyCode::F8 | KeyCode::F9 | KeyCode::F10) {
+        if !matches!(raw, Key::F7 | Key::F8 | Key::F9 | Key::F10) {
             return false;
         }
         if !down || repeat {
             return true;
         }
         match raw {
-            KeyCode::F7 => self.print_view(),
-            KeyCode::F8 => {
+            Key::F7 => self.print_view(),
+            Key::F8 => {
                 self.director = !self.director;
                 self.director_keys.clear();
                 self.view = self.director.then(|| capture::View::Fixed(capture::Pose { pos: self.cam.pos, yaw: self.cam.yaw, pitch: self.cam.pitch }));
                 self.view_frame = 0.0;
                 println!("director camera {}", if self.director { "on: I/J/K/L fly, U/O down/up, right Shift faster, right-drag looks, F7 prints the view" } else { "off" });
             }
-            KeyCode::F9 => self.stop_recording("F9"),
+            Key::F9 => self.stop_recording("F9"),
             _ => {
                 self.hide_hud = !self.hide_hud;
                 println!("HUD {}", if self.hide_hud { "hidden" } else { "shown" });
@@ -3802,7 +3743,7 @@ impl Viewer {
                 }
                 capture::Ev::Up(k) => {
                     self.keys.remove(&k);
-                    if k == KeyCode::ControlLeft {
+                    if k == Key::ControlLeft {
                         self.fire_held = false;
                     }
                 }
@@ -3839,12 +3780,12 @@ impl Viewer {
             let fwd = c.forward();
             let right = fwd.cross(Vec3::Y).normalize_or_zero();
             let mut v = Vec3::ZERO;
-            for (k, d) in [(KeyCode::KeyI, fwd), (KeyCode::KeyK, -fwd), (KeyCode::KeyL, right), (KeyCode::KeyJ, -right), (KeyCode::KeyO, Vec3::Y), (KeyCode::KeyU, -Vec3::Y)] {
+            for (k, d) in [(Key::KeyI, fwd), (Key::KeyK, -fwd), (Key::KeyL, right), (Key::KeyJ, -right), (Key::KeyO, Vec3::Y), (Key::KeyU, -Vec3::Y)] {
                 if self.director_keys.contains(&k) {
                     v += d;
                 }
             }
-            let speed = if self.director_keys.contains(&KeyCode::ShiftRight) { 12.0 } else { 3.0 };
+            let speed = if self.director_keys.contains(&Key::ShiftRight) { 12.0 } else { 3.0 };
             p.pos += v.normalize_or_zero() * speed * dt;
         }
         let Some(view) = self.view.as_ref() else { return };
@@ -3901,7 +3842,10 @@ impl Viewer {
             }
             WindowEvent::ModifiersChanged(m) => self.alt_held = m.state().alt_key(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(raw) = event.physical_key {
+                // The window system's key, as the engine's (same names).
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(raw) = Key::from_name(&format!("{code:?}"))
+                {
                     self.pad.in_use = false;
                     if self.tool_key(raw, event.state == ElementState::Pressed, event.repeat) {
                         return;
@@ -3925,7 +3869,7 @@ impl Viewer {
                         self.record(capture::Ev::Up(code));
                         self.keys.remove(&code);
                         // The fire key held; the mouse has its own event.
-                        if code == KeyCode::ControlLeft {
+                        if code == Key::ControlLeft {
                             self.fire_held = false;
                         }
                     }
@@ -4261,8 +4205,8 @@ impl Viewer {
             if self.movie.is_none() {
                 return;
             }
-            if let Some(m) = self.audio.as_ref().and_then(|a| a.music.as_ref()) {
-                m.pause();
+            if let Some(a) = self.audio.as_mut() {
+                a.backend.pause_music();
             }
         }
         let Some(m) = self.movie.as_mut() else { return };
@@ -4297,8 +4241,8 @@ impl Viewer {
                 if let Some(g) = self.gfx.as_mut() {
                     g.movie = None;
                 }
-                if let Some(m) = self.audio.as_ref().and_then(|a| a.music.as_ref()) {
-                    m.play();
+                if let Some(a) = self.audio.as_mut() {
+                    a.backend.resume_music();
                 }
             }
             self.last = Instant::now();
@@ -4315,7 +4259,7 @@ impl Viewer {
         let frames = ts2::fmv::decode_video(video, 60);
         let sound = self.audio.as_ref().and_then(|a| {
             let (samples, channels, sample_rate) = ts2::fmv::decode_audio(audio)?;
-            let sink = rodio::Sink::try_new(&a.handle).ok()?;
+            let sink = rodio::Sink::try_new(&a.backend.handle).ok()?;
             sink.pause();
             sink.append(rodio::buffer::SamplesBuffer::new(channels, sample_rate, samples));
             Some(sink)
@@ -4408,13 +4352,13 @@ impl Viewer {
             return;
         }
         let bits = [
-            (&[KeyCode::ArrowUp, KeyCode::KeyW][..], Pad::UP),
-            (&[KeyCode::ArrowDown, KeyCode::KeyS], Pad::DOWN),
-            (&[KeyCode::ArrowLeft, KeyCode::KeyA], Pad::LEFT),
-            (&[KeyCode::ArrowRight, KeyCode::KeyD], Pad::RIGHT),
-            (&[KeyCode::Space, KeyCode::Enter, KeyCode::NumpadEnter], Pad::JUMP),
-            (&[KeyCode::Enter, KeyCode::NumpadEnter], Pad::ENTER),
-            (&[KeyCode::Escape, KeyCode::Backspace], Pad::CANCEL),
+            (&[Key::ArrowUp, Key::KeyW][..], Pad::UP),
+            (&[Key::ArrowDown, Key::KeyS], Pad::DOWN),
+            (&[Key::ArrowLeft, Key::KeyA], Pad::LEFT),
+            (&[Key::ArrowRight, Key::KeyD], Pad::RIGHT),
+            (&[Key::Space, Key::Enter, Key::NumpadEnter], Pad::JUMP),
+            (&[Key::Enter, Key::NumpadEnter], Pad::ENTER),
+            (&[Key::Escape, Key::Backspace], Pad::CANCEL),
         ];
         let pad = Pad(bits.iter().filter(|(keys, _)| keys.iter().any(|k| self.keys.contains(k) || self.pad.holds(*k))).fold(0, |a, (_, b)| a | b));
         f.acc += dt;
@@ -4597,22 +4541,19 @@ fn front_batches(f: &Front, ngn: &ngn::Ngn) -> Vec<Batch> {
 /// Plays music track `index` (0x4ECCD8) on a loop, in place of what was playing.
 fn play_music(a: &mut AudioOut, game: &std::path::Path, index: usize) {
     // Muted (M) stays muted.
-    let volume = a.music.as_ref().map_or(0.5, |m| m.volume());
-    let sink = (|| -> Result<rodio::Sink, String> {
+    let volume = a.backend.music_volume().unwrap_or(0.5);
+    let started = (|| -> Result<(), String> {
         let exe = exe::Exe::parse(fs::read(game.join("toy2.exe")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let root = ts2::music::media_root(game).ok_or("CD music not found; set TS2_CD_DIR to the folder containing audio/")?;
         let name = ts2::music::track(&exe, index)?;
         let path = root.join("audio").join(format!("{name}.wav"));
         let wav = ts2::music::decode_pcm(&fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)?;
-        let sink = rodio::Sink::try_new(&a.handle).map_err(|e| e.to_string())?;
-        sink.set_volume(volume);
-        sink.append(rodio::buffer::SamplesBuffer::new(wav.channels, wav.rate, wav.samples).repeat_infinite());
+        a.backend.start_music(wav, volume)?;
         println!("music: {name}");
-        Ok(sink)
+        Ok(())
     })();
-    match sink {
-        Ok(s) => a.music = Some(s),
-        Err(e) => println!("no music: {e}"),
+    if let Err(e) = started {
+        println!("no music: {e}");
     }
 }
 
@@ -4655,8 +4596,8 @@ enum ShotStep {
     /// `key:` / `aim:`: a camera path key (output frame since `path`).
     Key(f32, capture::Pose),
     Frames(u32),
-    Press(KeyCode),
-    Release(KeyCode),
+    Press(Key),
+    Release(Key),
     /// `+Fire` / `-Fire`: the left mouse button (the laser) down or up.
     Fire(bool),
     /// `+Pad:A` / `-Pad:A`: a simulated controller's button (A B X Y LB RB LT RT Start Up Down
@@ -4699,22 +4640,22 @@ impl Shot {
         let out = words.get(1)?.clone();
         let mut shot = Shot { out, script: Vec::new(), cam: None };
         for w in words.get(2).map_or("", String::as_str).split_whitespace() {
-            let key = |s: &str| -> Option<KeyCode> {
+            let key = |s: &str| -> Option<Key> {
                 Some(match s {
-                    "Space" => KeyCode::Space,
-                    "Enter" => KeyCode::Enter,
-                    "Escape" => KeyCode::Escape,
-                    "ArrowUp" => KeyCode::ArrowUp,
-                    "ArrowDown" => KeyCode::ArrowDown,
-                    "ArrowLeft" => KeyCode::ArrowLeft,
-                    "ArrowRight" => KeyCode::ArrowRight,
-                    "KeyW" => KeyCode::KeyW,
-                    "KeyA" => KeyCode::KeyA,
-                    "KeyS" => KeyCode::KeyS,
-                    "KeyD" => KeyCode::KeyD,
-                    "KeyE" => KeyCode::KeyE,
-                    "KeyQ" => KeyCode::KeyQ,
-                    "KeyB" => KeyCode::KeyB,
+                    "Space" => Key::Space,
+                    "Enter" => Key::Enter,
+                    "Escape" => Key::Escape,
+                    "ArrowUp" => Key::ArrowUp,
+                    "ArrowDown" => Key::ArrowDown,
+                    "ArrowLeft" => Key::ArrowLeft,
+                    "ArrowRight" => Key::ArrowRight,
+                    "KeyW" => Key::KeyW,
+                    "KeyA" => Key::KeyA,
+                    "KeyS" => Key::KeyS,
+                    "KeyD" => Key::KeyD,
+                    "KeyE" => Key::KeyE,
+                    "KeyQ" => Key::KeyQ,
+                    "KeyB" => Key::KeyB,
                     _ => return None,
                 })
             };
@@ -5253,20 +5194,21 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         match rodio::OutputStream::try_default() {
             Ok((stream, handle)) => {
                 println!("sound: {} samples for level {level}", bank.sample_count());
-                let music = (|| -> Result<rodio::Sink, String> {
-                    use rodio::Source;
+                let mut out = RodioOut::new(stream, handle);
+                let music = (|| -> Result<(), String> {
                     let root = ts2::music::media_root(level_path.ancestors().nth(3).unwrap())
                         .ok_or("CD music not found; set TS2_CD_DIR to the folder containing audio/")?;
                     let name = ts2::music::level_track(e, level)?;
                     let path = root.join("audio").join(format!("{name}.wav"));
                     let wav = ts2::music::decode_pcm(&fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)?;
-                    let sink = rodio::Sink::try_new(&handle).map_err(|e| e.to_string())?;
-                    sink.set_volume(0.5);
-                    sink.append(rodio::buffer::SamplesBuffer::new(wav.channels, wav.rate, wav.samples).repeat_infinite());
+                    out.start_music(wav, 0.5)?;
                     println!("music: {name} (M to mute)");
-                    Ok(sink)
-                })().map_err(|e| println!("no music: {e}")).ok();
-                Some(AudioOut { _stream: stream, handle, bank, music, sfx: 1.0, voice: None, buffers: Default::default(), owned: Default::default() })
+                    Ok(())
+                })();
+                if let Err(e) = music {
+                    println!("no music: {e}");
+                }
+                Some(AudioOut::new(out, bank))
             }
             Err(err) => {
                 println!("no sound output: {err}");
@@ -5652,7 +5594,7 @@ mod front_tests {
         v.set_pad(gamepad::State { left: [0, 0x8000], ..Default::default() });
         v.switch_scene((ts2::campaign::HUB, 0));
         assert!(v.controllers.is_some());
-        assert!(v.pad.holds(KeyCode::KeyW));
+        assert!(v.pad.holds(Key::KeyW));
     }
 
     /// The front end's scenes load, and every sprite their screens draw has its texture.

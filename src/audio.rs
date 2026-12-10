@@ -227,6 +227,20 @@ impl SoundBank {
         self.slots.len()
     }
 
+    /// A bank of `samples` in slots 0, 1, … at full volume (0 dB at every level), with no
+    /// sound table: for tests of sound output without a game install.
+    #[cfg(test)]
+    pub(crate) fn with_slots(samples: Vec<Sample>) -> SoundBank {
+        SoundBank {
+            level: 0,
+            slots: samples.into_iter().enumerate().map(|(k, s)| (k as u16, s)).collect(),
+            exe_defs: Vec::new(),
+            remap: Vec::new(),
+            db_table: vec![0; 129],
+            jingles: Vec::new(),
+        }
+    }
+
     /// The sample loaded into `slot`.
     pub fn slot(&self, slot: u16) -> Option<&Sample> {
         self.slots.get(&slot)

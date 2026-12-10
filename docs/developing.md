@@ -175,16 +175,21 @@ src/
   level1.rs … 15.rs   each level's start-up and frame script, by internal id
   campaign.rs         campaign order and scene paths
   frontend.rs, save.rs, pause.rs, controls.rs
-  bin/ts2-viewer/     gamepad.rs (controllers), capture.rs (recordings, camera paths)
+  input.rs            the engine's key codes (`Key`), what every front end translates into
+  pad.rs              controllers: pad bits and sticks (`State`) to keys (`Pad`), bindings
+  bin/ts2-viewer/     gamepad.rs (gilrs into `pad::State`), capture.rs (recordings, camera paths)
   pickups.rs, boxes.rs, rewards.rs, particles.rs, laser.rs
   hud.rs, dialog.rs, cutscene.rs
   audio.rs, music.rs, fmv.rs
+  sound.rs            the original's sound rules (buffers, owned loops, voice, music) over a
+                      platform's `AudioBackend`
   scene.rs, specials.rs, shadows.rs, flares.rs, lights.rs, texanim.rs, rain.rs
   view.rs             what a front end draws, without a graphics API: camera, level batch
                       lists, room culling, specials in view, drawing between ticks
   modding.rs          mod.toml: [play_as], [first_person], [skate]
   exit_pose.rs        the level exit's "To infinity and beyond" pose
-  bin/ts2-viewer.rs   the game: wgpu renderer, winit window, rodio audio, input, glue
+  bin/ts2-viewer.rs   the desktop game: wgpu renderer, winit window, rodio backend, and the
+                      game loop (still here; to move into the library for other front ends)
   bin/ts2-tool.rs     asset audit and exporters
 crates/launcher/      the launcher (`opents2`, egui)
 crates/editor/        the level editor, shown as the launcher's "Level Editor" section
