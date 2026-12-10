@@ -59,6 +59,38 @@ pub struct Talk<'a> {
     pub square: &'a mut bool,
 }
 
+/// A scene's `.dat` / `.raw` beside its `.ngn`. The texture variants (`levelt1.ngn`,
+/// `level1t3.ngn`, …) are built from their base scene's files (data\level16\levelt1.cfg:
+/// `level1.dat`, `level1.raw`), so they fall back to the stem without `tN`.
+pub fn scene_file(ngn: &std::path::Path, ext: &str) -> std::path::PathBuf {
+    let own = ngn.with_extension(ext);
+    let stem = ngn.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    match stem.char_indices().rev().nth(1) {
+        Some((i, 't')) if !own.exists() && stem[i + 1..].bytes().all(|b| b.is_ascii_digit()) => ngn.with_file_name(format!("{}.{ext}", &stem[..i])),
+        _ => own,
+    }
+}
+
+/// What a level's play is built from: the parts a front end has already read.
+pub struct Sources<'a> {
+    /// The level file, parsed (with any mods' changes applied).
+    pub ngn: &'a crate::formats::ngn::Ngn,
+    /// Its path (`data\levelNN\level.ngn`): the level's number and its neighbour files
+    /// (`level.dat`, the terrain file, `data\rand.dat`) come from it.
+    pub path: &'a std::path::Path,
+    /// The user's `toy2.exe`, parsed: start positions, creature, box and script tables.
+    pub exe: Option<&'a crate::formats::exe::Exe>,
+    /// The level's creature spawns (`level.raw`'s packets).
+    pub spawns: &'a [crate::formats::packets::Spawn],
+    /// The render mesh's detailed set: the collision when the level has no terrain file.
+    pub render: &'a [crate::scene::Batch],
+    /// Deviation (mod): scene files, the solids their pieces add and the levels their guest
+    /// creatures come from. Empty without mods.
+    pub scenes: &'a [crate::scenefile::Scene],
+    pub solids: &'a [crate::pieces::Solid],
+    pub homes: &'a std::collections::HashMap<u8, u8>,
+}
+
 /// How the follow camera is steered this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CameraInput {
@@ -85,6 +117,106 @@ pub struct BuzzFrame {
 }
 
 impl Play {
+    /// A level's play, Buzz not in it yet, and notes on what was found or missing (for a log).
+    pub fn load(src: Sources) -> (Play, Vec<String>) {
+        use crate::formats::{exe, leveldat};
+        let mut notes = Vec::new();
+        let dat_path = scene_file(src.path, "dat");
+        let level_no = exe::level_number(src.path);
+        // Pickups from the level's .dat file; their special objects are drawn per frame (they
+        // tumble and disappear), so the static level leaves them out.
+        let mut pickups = level_no.and_then(|lv| {
+            let dat = std::fs::read(&dat_path).ok()?;
+            match crate::scenefile::pickups(lv, &dat, src.exe, src.scenes) {
+                Ok((p, _)) => Some(p),
+                Err(e) => {
+                    notes.push(format!("no pickups: {e}"));
+                    None
+                }
+            }
+        });
+        let mut specials = crate::specials::Specials::new(src.ngn);
+        // Collision: the original's TERRAIN.ALL / TERR1.ALL next to the level, else the render mesh.
+        let terrain = crate::formats::terrain::path_for(src.path)
+            .and_then(|p| std::fs::read(&p).ok().map(|b| (p, b)))
+            .and_then(|(p, b)| match crate::formats::terrain::parse(&b) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    notes.push(format!("{}: {e}", p.display()));
+                    None
+                }
+            });
+        let mut world = match &terrain {
+            Some(t) => {
+                notes.push(format!("collision from the original terrain file ({} objects; K shows it)", t.objects.len()));
+                crate::game::World::from_terrain(t)
+            }
+            None => {
+                notes.push("no terrain file: colliding with the render geometry".into());
+                crate::game::World::from_batches(src.render)
+            }
+        };
+        world.add_solids(src.solids);
+        // The game's random bytes (data/rand.dat, next to the levelNN folders): idle fidgets.
+        let random_table = src.path.parent().and_then(|d| d.parent()).and_then(|d| std::fs::read(d.join("rand.dat")).ok());
+        let level_lists = std::fs::read(&dat_path).ok().and_then(|b| leveldat::parse(&b).ok()).unwrap_or_default();
+        // Poles and ropes (list 61), ledges Buzz can grab (list 60) and zip lines (list 62).
+        let poles = leveldat::poles(&level_lists);
+        let ledges = (leveldat::segments(&level_lists, leveldat::LEDGES), leveldat::segments(&level_lists, leveldat::ZIP_LINES));
+        // Creatures run their behaviour scripts in play mode (exe tables needed), with hit
+        // shapes from each character's .all file.
+        let mut creatures = src.exe.map(|e| crate::creatures::Creatures::new(src.spawns, Some(e), random_table.clone().unwrap_or_default()));
+        if let (Some(cr), Some(data)) = (creatures.as_mut(), src.path.parent().and_then(|d| d.parent())) {
+            cr.load_shapes(data);
+            cr.load_animations(src.ngn);
+            cr.homes = src.homes.clone();
+        }
+        // Pushable boxes and the level script, selected by executable ID.
+        let boxes = level_no.map(|lv| crate::boxes::Boxes::new(lv, &level_lists, src.exe, &world, &mut specials));
+        let script = level_no.and_then(|lv| crate::script::for_level(lv, &world, &mut specials, src.exe, &level_lists, random_table.clone()));
+        // Deviation: every creature stays in play wherever the camera is. The original (0x4086F0)
+        // freezes those beyond about 3200 level units of the camera (all of them in play only in
+        // level 6), hidden there by its short draw distance; drawn further here, they visibly
+        // stopped mid-move, and the Tin Man's attack cycle paused whenever the camera looked away.
+        if let Some(c) = creatures.as_mut() {
+            c.always_active = true;
+        }
+        if let Some(p) = pickups.as_mut() {
+            p.probe_floors(&world);
+        }
+        let lasers = crate::laser::Lasers::new(random_table.clone().unwrap_or_default());
+        let mut particles = crate::particles::Particles::new(src.exe, random_table.clone().unwrap_or_default());
+        particles.level = level_no.unwrap_or(0);
+        let lights = level_no.map_or_else(Default::default, |lv| crate::lights::Lights::new(src.exe, lv));
+        let mut play = Play {
+            world,
+            player: None,
+            random_table,
+            poles,
+            ledges,
+            orig_cam: None,
+            abilities_shown: u8::MAX,
+            pickups,
+            specials,
+            boxes,
+            script,
+            creatures,
+            lasers,
+            particles,
+            rewards: crate::rewards::Rewards::new(&level_lists),
+            tokens: Default::default(),
+            potato_part: 0,
+            level_lists,
+            lights,
+            ticks_run: 0,
+        };
+        // The first-person helmet and arms only show in first person.
+        for id in crate::look::MODEL {
+            play.specials.set_scale(id, [0; 3]);
+        }
+        (play, notes)
+    }
+
     /// Buzz's ticks for `dt` seconds (0x436220): before each, the boxes and the level script
     /// (0x433700) and, on all but the last, the follow camera, as that tick left him.
     pub fn buzz_frame(&mut self, input: crate::game::Input, dt: f32, camera: CameraInput) -> BuzzFrame {

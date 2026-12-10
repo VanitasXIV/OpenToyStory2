@@ -4735,18 +4735,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         .map(|game_dir| game_dir.join("toy2.exe"))
         .and_then(|exe_path| fs::read(exe_path).ok())
         .and_then(|b| exe::Exe::parse(b).ok());
-    // Pickups from the level's .dat file; their special objects are drawn per frame (they
-    // tumble and disappear), so the static level leaves them out.
-    let mut pickups = exe::level_number(level_path).and_then(|lv| {
-        let dat = fs::read(scene_file(level_path, "dat")).ok()?;
-        match ts2::scenefile::pickups(lv, &dat, game_exe.as_ref(), &scenes) {
-            Ok((p, _)) => Some(p),
-            Err(e) => {
-                println!("no pickups: {e}");
-                None
-            }
-        }
-    });
     let specials = ts2::specials::Specials::new(&ngn);
     // Camera models are specials, excluded here and controlled by first-person mode.
     // Zone 0 also includes houses, fences and the tree in the neighbourhood.
@@ -4760,37 +4748,24 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         None => (level_sets(&ngn, &specials), None),
     };
     let LevelSets { near: level, two_sided: level_two_sided, decal: level_decal, far: level_far, far_two_sided: level_far_two_sided, near_bb, far_bb } = sets;
-    // Collision: the original's TERRAIN.ALL / TERR1.ALL next to the level, else the render mesh.
-    let terrain = ts2::formats::terrain::path_for(std::path::Path::new(path))
-        .and_then(|p| std::fs::read(&p).ok().map(|b| (p, b)))
-        .and_then(|(p, b)| match ts2::formats::terrain::parse(&b) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                println!("{}: {e}", p.display());
-                None
-            }
-        });
-    let mut world = match &terrain {
-        Some(t) => {
-            println!("collision from the original terrain file ({} objects; K shows it)", t.objects.len());
-            game::World::from_terrain(t)
-        }
-        None => {
-            println!("no terrain file: colliding with the render geometry");
-            game::World::from_batches(&level)
-        }
-    };
-    world.add_solids(&solids);
-    // The game's random bytes (data/rand.dat, next to the levelNN folders): idle fidgets.
-    let random_table = std::path::Path::new(path).parent().and_then(|d| d.parent()).and_then(|d| std::fs::read(d.join("rand.dat")).ok());
-    // Poles and ropes from the level's .dat file (list 61).
-    let dat_lists = std::fs::read(scene_file(std::path::Path::new(path), "dat")).ok().and_then(|b| ts2::formats::leveldat::parse(&b).ok()).unwrap_or_default();
-    let poles = ts2::formats::leveldat::poles(&dat_lists);
-    // Ledges Buzz can grab (list 60) and zip lines (list 62).
-    let ledges = (ts2::formats::leveldat::segments(&dat_lists, ts2::formats::leveldat::LEDGES), ts2::formats::leveldat::segments(&dat_lists, ts2::formats::leveldat::ZIP_LINES));
-    println!("{} ledges, {} zip lines", ledges.0.len(), ledges.1.len());
-    println!("{} poles/ropes to climb", poles.len());
+    // The game itself (src/play.rs): collision, pickups, creatures, boxes, the level script.
+    let (play, notes) = ts2::play::Play::load(ts2::play::Sources {
+        ngn: &ngn,
+        path: level_path,
+        exe: game_exe.as_ref(),
+        spawns: &all_spawns,
+        render: &level,
+        scenes: &scenes,
+        solids: &solids,
+        homes: &guests.homes,
+    });
+    for n in notes {
+        println!("{n}");
+    }
+    println!("{} ledges, {} zip lines", play.ledges.0.len(), play.ledges.1.len());
+    println!("{} poles/ropes to climb", play.poles.len());
     // Collision overlay (K): the terrain triangles, nudged up so they don't z-fight the floor.
+    let terrain = ts2::formats::terrain::path_for(level_path).and_then(|p| std::fs::read(p).ok()).and_then(|b| ts2::formats::terrain::parse(&b).ok());
     let collision_batch = terrain.as_ref().map(|t| scene::Batch {
         vertices: t
             .static_triangles()
@@ -4800,33 +4775,11 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         ..Default::default()
     });
     let player_creature = ngn.creatures.iter().position(|c| c.id == 0);
-    // Creatures run their behaviour scripts in play mode (exe tables needed).
-    let mut creatures = game_exe.as_ref().map(|e| ts2::creatures::Creatures::new(&all_spawns, Some(e), random_table.clone().unwrap_or_default()));
-    // Hit shapes from each character's .all file.
-    if let (Some(cr), Some(data)) = (creatures.as_mut(), std::path::Path::new(path).parent().and_then(|d| d.parent())) {
-        cr.load_shapes(data);
-        cr.load_animations(&ngn);
-        cr.homes = guests.homes.clone();
-    }
-
-    // Pushable boxes and the level script, selected by executable ID.
-    let mut specials = specials;
-    let level_lists = fs::read(scene_file(level_path, "dat")).ok().and_then(|b| ts2::formats::leveldat::parse(&b).ok()).unwrap_or_default();
     let level_no = exe::level_number(level_path);
-    let boxes = level_no.map(|lv| ts2::boxes::Boxes::new(lv, &level_lists, game_exe.as_ref(), &world, &mut specials));
-    let script = level_no.and_then(|lv| ts2::script::for_level(lv, &world, &mut specials, game_exe.as_ref(), &level_lists, random_table.clone()));
-    // Deviation: every creature stays in play wherever the camera is. The original (0x4086F0)
-    // freezes those beyond about 3200 level units of the camera (all of them in play only in
-    // level 6), hidden there by its short draw distance; drawn further here, they visibly
-    // stopped mid-move, and the Tin Man's attack cycle paused whenever the camera looked away.
-    if let Some(c) = creatures.as_mut() {
-        c.always_active = true;
-    }
-    if let Some(b) = &boxes {
+    if let Some(b) = &play.boxes {
         println!("{} pushable objects", b.boxes.len());
     }
-    if let Some(p) = pickups.as_mut() {
-        p.probe_floors(&world);
+    if let Some(p) = &play.pickups {
         let coins = p.items.iter().filter(|i| i.is_sprite()).count();
         println!("{} pickups ({coins} coins); the window title shows {}", p.items.len(), p.summary());
     }
@@ -4884,9 +4837,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         Some((i, [(w as f32).abs(), (h as f32).abs()], [d.size[0] as f32, d.size[1] as f32], [c(0), c(1), c(2)]))
     });
     let laser_pose = game_exe.as_ref().and_then(|e| e.at(0x4DF294, 32).ok()).map(|b| b.to_vec()).unwrap_or_default();
-    let lasers = ts2::laser::Lasers::new(random_table.clone().unwrap_or_default());
-    let mut particles = ts2::particles::Particles::new(game_exe.as_ref(), random_table.clone().unwrap_or_default());
-    particles.level = level_no.unwrap_or(0);
     let hud_sprites = game_exe.as_ref().zip(exe::level_number(level_path)).map(|(e, lv)| ts2::hud::sprite_table(e, lv)).unwrap_or_default();
     match start {
         Some(s) => println!("player start {:?}, facing {:.0} degrees (F to play, Shift+F to drop at camera)", s.pos, s.yaw_radians().to_degrees()),
@@ -4895,11 +4845,11 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
     // Hook points (level.dat list 59) for the grappling hook's targets, on their floors.
     let look = {
         let mut fp = ts2::look::FirstPerson::default();
-        fp.hooks = dat_lists.iter().find(|l| l.kind == 59).map(|l| l.points.clone()).unwrap_or_default();
-        fp.settle_hooks(&world);
+        fp.hooks = play.level_lists.iter().find(|l| l.kind == 59).map(|l| l.points.clone()).unwrap_or_default();
+        fp.settle_hooks(&play.world);
         fp
     };
-    let lamps = level_no.map_or_else(Default::default, |lv| ts2::flares::Lamps::new(lv, &level_lists));
+    let lamps = level_no.map_or_else(Default::default, |lv| ts2::flares::Lamps::new(lv, &play.level_lists));
     let mut viewer = Viewer {
         backdrop,
         backdrop_image,
@@ -4910,28 +4860,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         level_far,
         billboards: [near_bb, far_bb],
         cull,
-        play: ts2::play::Play {
-            world,
-            player: None,
-            random_table,
-            poles,
-            ledges,
-            orig_cam: None,
-            abilities_shown: u8::MAX,
-            pickups,
-            specials,
-            boxes,
-            script,
-            creatures,
-            lasers,
-            particles,
-            rewards: ts2::rewards::Rewards::new(&level_lists),
-            tokens: Default::default(),
-            potato_part: 0,
-            lights: level_no.map_or_else(Default::default, |lv| ts2::lights::Lights::new(game_exe.as_ref(), lv)),
-            level_lists,
-            ticks_run: 0,
-        },
+        play,
         player_creature,
         play_as,
         skate,
@@ -5122,12 +5051,7 @@ fn challenge_count(script: Option<&dyn ts2::script::Script>, pickups: Option<&ts
 /// `level1t3.ngn`, …) are built from their base scene's files (data\level16\levelt1.cfg:
 /// `level1.dat`, `level1.raw`), so they fall back to the stem without `tN`.
 fn scene_file(ngn: &std::path::Path, ext: &str) -> std::path::PathBuf {
-    let own = ngn.with_extension(ext);
-    let stem = ngn.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    match stem.char_indices().rev().nth(1) {
-        Some((i, 't')) if !own.exists() && stem[i + 1..].bytes().all(|b| b.is_ascii_digit()) => ngn.with_file_name(format!("{}.{ext}", &stem[..i])),
-        _ => own,
-    }
+    ts2::play::scene_file(ngn, ext)
 }
 
 /// An sRGB byte as a linear byte, for flat colours drawn into the sRGB target.
