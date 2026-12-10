@@ -373,3 +373,24 @@ impl Interp {
         }
     }
 }
+
+/// The player's model blinks (isn't drawn) every other 4 ticks while invulnerable after a hit.
+pub fn player_blinking(p: &game::Player) -> bool {
+    p.hurt_timer > 0 && p.hurt_timer < 0x44 && (p.hurt_timer >> 2) & 1 == 1
+}
+
+/// The upper-body layer over the move's base: the spin attack plays animation 9, the laser
+/// 0x1A at the frame `laser_table` (0x4DF294) gives (0x4011D0); not in states that animate
+/// the whole body as one.
+pub fn player_overlay(p: &game::Player, pose: &crate::buzz::BuzzPose, laser_table: &[u8]) -> (usize, f32) {
+    let mut overlay = pose.overlay;
+    if pose.base.0 != pose.overlay.0 {
+        if p.spin > 0 {
+            overlay = (9, (0x30 - p.spin) as f32 / 2.0);
+        }
+        if let Some(f) = p.laser_pose(laser_table) {
+            overlay = (0x1A, f);
+        }
+    }
+    overlay
+}

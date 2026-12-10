@@ -2414,21 +2414,11 @@ impl Viewer {
             match (self.anim_preview, p.anim.as_ref().and_then(|a| a.pose())) {
                 // Real move table: base layer + overlay at the frame its frame list gives.
                 // Blinking while invulnerable after a hit.
-                (None, Some(_)) if p.hurt_timer > 0 && p.hurt_timer < 0x44 && (p.hurt_timer >> 2) & 1 == 1 => {}
+                (None, Some(_)) if ts2::view::player_blinking(p) => {}
                 (None, Some(pose)) => {
                     let layer = |(ai, f): (usize, f32)| self.anims[ci].get(ai).map(|a| (a, f));
                     let c = &self.ngn.creatures[ci];
-                    // The spin attack plays animation 9 on the upper body, the laser 0x1A
-                    // (0x4011D0); not in states that animate the whole body as one.
-                    let mut overlay = pose.overlay;
-                    if pose.base.0 != pose.overlay.0 {
-                        if p.spin > 0 {
-                            overlay = (9, (0x30 - p.spin) as f32 / 2.0);
-                        }
-                        if let Some(f) = p.laser_pose(&self.laser_pose) {
-                            overlay = (0x1A, f);
-                        }
-                    }
+                    let overlay = ts2::view::player_overlay(p, &pose, &self.laser_pose);
                     match &self.play_as {
                         // Deviation (mod): on a skateboard: Buzz and the board from the baked clips,
                         // raised so the wheels stand on the floor; getting on blends from his pose.

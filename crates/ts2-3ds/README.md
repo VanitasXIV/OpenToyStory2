@@ -5,10 +5,10 @@ The engine library (`ts2`, without its `desktop` feature) built as 3DS homebrew 
 For now it loads level 1 from your own game files on the SD card, draws its static scenery
 on the top screen and runs the engine's game (`ts2::play`): Buzz runs, jumps and collides as on
 the PC, with the original's follow camera; he fires the laser and looks round in first person,
-and particles (the laser's impacts, sparks, smoke, the first-person sights) are drawn. Until his
-model is drawn, a green box stands where he is. The bottom screen shows what the level
+and particles (the laser's impacts, sparks, smoke, the first-person sights) are drawn. His model
+comes from the level file, posed by his move table and lit as on the desktop. The bottom screen shows what the level
 costs (file, triangles, vertex and texture memory, linear memory left) and the frame rate.
-Buzz's model, special objects, creatures, pickups, sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
+Special objects, creatures, pickups, sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
 top one shows only the game (a deviation from the PC original).
 
 It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
@@ -105,8 +105,9 @@ there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:
 - The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
   sets are drawn in full.
 - Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
-- No special objects (doors, movers), creatures or Buzz's model yet (a box marks him); no
-  room culling.
+- No special objects (doors, movers) or creatures yet; no room culling. A box stands in for
+  Buzz only if the level has no model for him.
+- Of the level file only Buzz's creature and the textures' names stay in memory once loaded.
 - Buzz is drawn where the last tick left him, without the desktop's blending between ticks.
 - The laser's beam is thin and dark red: from behind Buzz he mostly hides it, as on the
   desktop; the impact's flash shows the hit. First person shows no helmet or arms (special

@@ -62,10 +62,29 @@ fn main() {
             slots.insert(slot, (i, [(w as f32).abs(), (h as f32).abs()]));
         }
     }
-    let extra: Vec<usize> = beam_sprite.map(|b| b.0).into_iter().chain(slots.values().map(|t| t.0)).collect();
+    let mut extra: Vec<usize> = beam_sprite.map(|b| b.0).into_iter().chain(slots.values().map(|t| t.0)).collect();
+    // The player's model (the level's creature 0) and its animations; its textures join too.
+    let model = ngn.creatures.iter().position(|c| c.id == 0);
+    let anims: Vec<ts2::formats::anim::Animation> = model.map(|ci| ngn.creatures[ci].animations.iter().filter_map(|a| ts2::formats::anim::parse(a).ok()).collect()).unwrap_or_default();
+    let laser_table = exe.as_ref().and_then(|e| e.at(0x4DF294, 32).ok()).map(|b| b.to_vec()).unwrap_or_default();
+    if let Some(ci) = model {
+        let c = &ngn.creatures[ci];
+        let rest = ts2::scene::creature_batches_matrices(&ngn, c, [0.0; 3], 0.0, 1.0, &vec![None; c.nodes.len()]);
+        extra.extend(rest.iter().filter_map(|b| b.texture));
+    }
     let level = level::build(&ngn, &extra);
     let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
-    drop((ngn, exe));
+    drop(exe);
+    // Drawing the model needs only its creature and the textures' names (their indices).
+    let mut ngn = ngn;
+    ngn.chunks = Vec::new();
+    ngn.specials = Vec::new();
+    ngn.layers = Vec::new();
+    for t in &mut ngn.textures {
+        t.bmp = Vec::new();
+    }
+    let model = model.map(|ci| ngn.creatures.swap_remove(ci));
+    ngn.creatures = Vec::new();
     for n in notes {
         println!("{n}");
     }
@@ -207,11 +226,33 @@ fn main() {
                 }
             }
         }
-        // Buzz, for now a box at his feet; in first person the eye is inside him.
-        if let Some(p) = game.player.as_ref().filter(|p| free || p.first_person == 0) {
-            let mut info = buffer::Info::new();
-            info.add(buffer::Buffer::new(&play::marker(p.pos.to_array())), attrs.permutation()).unwrap();
-            bb_draws.push((Set::Near, None, Blend::Opaque, info));
+        // Buzz, from his move table's two layers and lit by the level's light, as the desktop
+        // draws him (without blending between ticks); a box if the level has no model for
+        // him. Not in first person but its entry and exit (the eye is inside him).
+        ts2::scene::set_model_light(Some(ts2::scene::ModelLight::new(game.lights.direction, game.lights.colour)));
+        if let Some(p) = game.player.as_ref().filter(|p| free || p.first_person < 3 || p.first_person == 5) {
+            match (model.as_ref(), p.anim.as_ref().and_then(|a| a.pose())) {
+                (Some(c), Some(pose)) => {
+                    if !ts2::view::player_blinking(p) {
+                        let layer = |(ai, f): (usize, f32)| anims.get(ai).map(|a| (a, f));
+                        let overlay = ts2::view::player_overlay(p, &pose, &laser_table);
+                        let matrices = ts2::scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay));
+                        let yaw = p.facing as f32 / 4096.0 * std::f32::consts::TAU + std::f32::consts::PI;
+                        for b in ts2::scene::creature_batches_matrices(&ngn, c, p.pos.to_array(), yaw, 1.0, &matrices) {
+                            for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
+                                let mut info = buffer::Info::new();
+                                info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
+                                bb_draws.push((Set::Near, b.texture, b.blend, info));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let mut info = buffer::Info::new();
+                    info.add(buffer::Buffer::new(&play::marker(p.pos.to_array())), attrs.permutation()).unwrap();
+                    bb_draws.push((Set::Near, None, Blend::Opaque, info));
+                }
+            }
         }
         // Laser beams, facing the camera.
         // Thin, dark red and added on top: from behind Buzz the beam is mostly hidden by him, as
