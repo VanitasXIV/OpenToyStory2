@@ -471,6 +471,132 @@ fn creature_batches_with_matrices(ngn: &Ngn, c: &Creature, place: Place, matrice
     out
 }
 
+/// A creature's triangles laid out once, so that a pose only moves (and lights) its vertices:
+/// [`creature_batches_matrices`] without searching batches or allocating every frame. Its
+/// draws come in the same order, with the same vertices, as that function's batches.
+pub struct ModelLayout {
+    draws: Vec<LayoutDraw>,
+    nodes: usize,
+}
+
+/// One draw of a [`ModelLayout`]: the texture and blend mode, and where each vertex comes from.
+pub struct LayoutDraw {
+    pub texture: Option<usize>,
+    pub blend: Blend,
+    vertices: Vec<LayoutVertex>,
+}
+
+impl LayoutDraw {
+    /// The draw's vertex count (three per triangle).
+    pub fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+}
+
+/// A vertex of a node's mesh (moved by `matrices[node]`, lit if the node is flagged) or of a
+/// patch shared between nodes (moved by its own node's matrix, never lit).
+struct LayoutVertex {
+    node: usize,
+    patch: bool,
+    lit: bool,
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
+impl ModelLayout {
+    /// The layout of creature `c`'s visible nodes and patches.
+    pub fn new(ngn: &Ngn, c: &Creature) -> ModelLayout {
+        let mut draws: Vec<LayoutDraw> = Vec::new();
+        let mut push = |texture: Option<usize>, blend: Blend, tri: [LayoutVertex; 3]| {
+            let d = match draws.iter().position(|d| d.texture == texture && d.blend == blend) {
+                Some(k) => &mut draws[k],
+                None => {
+                    draws.push(LayoutDraw { texture, blend, vertices: Vec::new() });
+                    draws.last_mut().unwrap()
+                }
+            };
+            d.vertices.extend(tri);
+        };
+        for (n, node) in c.nodes.iter().enumerate() {
+            if node.hidden {
+                continue;
+            }
+            if let Some(mesh) = &node.mesh {
+                let lit = node.flags & 4 != 0;
+                for g in &mesh.groups {
+                    let tex = mesh.group_texture(g).and_then(|name| texture_index(ngn, name));
+                    let blend = mesh.group_blend(g);
+                    for t in g.triangles() {
+                        push(
+                            tex,
+                            blend,
+                            t.map(|i| {
+                                let v = &mesh.vertices[i as usize];
+                                LayoutVertex { node: n, patch: false, lit, pos: mesh.position(g, i), normal: v.normal, uv: v.uv, color: v.color }
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        for patch in &c.patches {
+            let material = c.shared_materials.get(patch.material as usize);
+            let blend = material.map(|m| m.blend()).unwrap_or_default();
+            let tex = material.and_then(|m| m.texture).and_then(|t| c.shared_textures.get(t as usize)).and_then(|name| texture_index(ngn, name));
+            let verts = patch.vertices();
+            for t in patch.triangles() {
+                push(
+                    tex,
+                    blend,
+                    t.map(|i| {
+                        let (vi, ni) = verts[i];
+                        let v = &c.shared_vertices[vi];
+                        LayoutVertex { node: ni, patch: true, lit: false, pos: v.pos, normal: [0.0; 3], uv: v.uv, color: v.color }
+                    }),
+                );
+            }
+        }
+        ModelLayout { draws, nodes: c.nodes.len() }
+    }
+
+    /// The draws, in the order [`ModelLayout::fill`] writes their vertices.
+    pub fn draws(&self) -> &[LayoutDraw] {
+        &self.draws
+    }
+
+    /// Appends the posed vertices of every draw to `out`, one draw after another: as
+    /// [`creature_batches_matrices`] places them with `origin`, `yaw`, `scale` and `matrices`,
+    /// lit flagged parts by `light` (the model light it would read).
+    pub fn fill(&self, origin: [f32; 3], yaw: f32, scale: f32, matrices: &[Option<[[f32; 4]; 4]>], light: Option<&ModelLight>, out: &mut Vec<GpuVertex>) {
+        let mut place = Place::new(origin, yaw);
+        for row in place.m.iter_mut() {
+            for v in row.iter_mut() {
+                *v *= scale;
+            }
+        }
+        // Each node's origin, for its normals (as `add_lit_mesh` takes it).
+        let origins: Vec<glam::Vec3> = (0..self.nodes).map(|n| glam::Vec3::from(place.apply(transform(matrices.get(n).and_then(|m| m.as_ref()), [0.0; 3])))).collect();
+        for d in &self.draws {
+            out.extend(d.vertices.iter().map(|v| {
+                let m = if v.patch { matrices.get(v.node).and_then(|m| m.as_ref()) } else { matrices[v.node].as_ref() };
+                let mut g = GpuVertex { pos: place.apply(transform(m, v.pos)), uv: v.uv, color: v.color };
+                if let Some(light) = light.filter(|_| v.lit) {
+                    let n = (glam::Vec3::from(place.apply(transform(m, v.normal))) - origins[v.node]).normalize_or_zero();
+                    let [r, g2, b] = light.shade(n);
+                    g.color = [v.color[0], r, g2, b];
+                }
+                g
+            }));
+        }
+    }
+}
+
 /// Appends `more` into `into`, merging batches that share a texture and blend mode.
 pub fn merge(into: &mut Vec<Batch>, more: Vec<Batch>) {
     for b in more {

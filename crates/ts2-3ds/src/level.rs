@@ -117,16 +117,18 @@ fn draws(ngn: &Ngn) -> (Vec<Draw>, Vec<(Set, ts2::scene::Billboard)>) {
 
 /// A batch's vertices as the shader reads them.
 pub fn vertices(b: &Batch) -> Vec<Vertex> {
-    b.vertices
-        .iter()
-        .map(|v| Vertex {
-            pos: ts2::view::game_to_world(v.pos).to_array(),
-            // Unchanged: `tile` already stores the rows so that t = v.
-            uv: v.uv,
-            // Colour mode 1 of the desktop shader: bytes 1..=3 are the colour, byte 0 the alpha.
-            color: [v.color[1], v.color[2], v.color[3], v.color[0]],
-        })
-        .collect()
+    b.vertices.iter().map(vertex).collect()
+}
+
+/// An engine vertex as the shader reads it.
+pub fn vertex(v: &ts2::scene::GpuVertex) -> Vertex {
+    Vertex {
+        pos: ts2::view::game_to_world(v.pos).to_array(),
+        // Unchanged: `tile` already stores the rows so that t = v.
+        uv: v.uv,
+        // Colour mode 1 of the desktop shader: bytes 1..=3 are the colour, byte 0 the alpha.
+        color: [v.color[1], v.color[2], v.color[3], v.color[0]],
+    }
 }
 
 fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {

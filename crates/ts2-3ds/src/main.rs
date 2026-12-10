@@ -85,6 +85,8 @@ fn main() {
     }
     let model = model.map(|ci| ngn.creatures.swap_remove(ci));
     ngn.creatures = Vec::new();
+    // Its triangles laid out once: a frame only poses and lights the vertices.
+    let layout = model.as_ref().map(|c| ts2::scene::ModelLayout::new(&ngn, c));
     for n in notes {
         println!("{n}");
     }
@@ -163,8 +165,26 @@ fn main() {
     let mut frames = 0u32;
     let mut last = std::time::Instant::now();
     let mut frame_start = std::time::Instant::now();
-    // Last frame's billboard buffers: kept until this frame has begun, when the GPU is done with them.
-    let mut _kept: Vec<(Set, Option<usize>, Blend, buffer::Info)> = Vec::new();
+    // A frame's moving geometry (billboards, Buzz, beams, particles) goes into one of two
+    // blocks of linear memory, reused every frame and alternated, so the CPU never writes the
+    // block the GPU may still be drawing from; each draw is a range of it.
+    let mut dynamic: Vec<level::Vertex> = Vec::with_capacity(DYNAMIC);
+    let blocks: [(buffer::Info, *mut level::Vertex); 2] = std::array::from_fn(|_| {
+        let mut v: Vec<level::Vertex, ctru::linear::LinearAllocator> = Vec::with_capacity_in(DYNAMIC, ctru::linear::LinearAllocator);
+        v.resize(DYNAMIC, level::Vertex { pos: [0.0; 3], uv: [0.0; 2], color: [0; 4] });
+        let ptr = v.as_mut_ptr();
+        let mut info = buffer::Info::new();
+        info.add(buffer::Buffer::new_in_linear(v), attrs.permutation()).unwrap();
+        (info, ptr)
+    });
+    let mut block = 0;
+    let mut posed: Vec<ts2::scene::GpuVertex> = Vec::new();
+    // Where a frame's time goes (milliseconds, summed over the 2 s the frame rate is counted):
+    // the game's ticks, rebuilding the billboards, Buzz's model, the beams and particles, and
+    // the GPU (drawing, then waiting for the screen); and the game ticks, rebuilt vertices
+    // and draws.
+    let mut cost = [0f32; 5];
+    let (mut ticks_run, mut verts_built, mut draw_calls) = (0u32, 0usize, 0usize);
 
     while apt.main_loop() {
         hid.scan_input();
@@ -176,6 +196,11 @@ fn main() {
         if down.contains(KeyPad::START) {
             break;
         }
+        let mut t = std::time::Instant::now();
+        let lap = |k: usize, t: &mut std::time::Instant, cost: &mut [f32; 5]| {
+            cost[k] += t.elapsed().as_secs_f32() * 1000.0;
+            *t = std::time::Instant::now();
+        };
         if down.contains(KeyPad::SELECT) && game.player.is_some() {
             free = !free;
             print!("\x1b[26;1Hfix:{:.2},{:.2},{:.2},{:.3},{:.3}      ", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch);
@@ -191,6 +216,7 @@ fn main() {
             let circle = hid.circlepad_position();
             let (input, camera) = play::input(&game, held, down, circle, &mut pressed);
             let frame = game.buzz_frame(input, dt, camera);
+            ticks_run += frame.ticks;
             let pad = play::look_pad(&game, held, circle, frame.ticks, &mut pressed);
             // Sound isn't on the 3DS yet.
             let _sounds = game.first_person_frame(frame.ticks, pad, [false; 2]);
@@ -208,6 +234,7 @@ fn main() {
             game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |_| {});
         }
 
+        lap(0, &mut t, &mut cost);
         let projection: Matrix4 = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 }).into();
         let view = Matrix4::from(to_c3d(cam.view()));
         let mvp = projection * view;
@@ -216,55 +243,44 @@ fn main() {
         let right = glam29::Vec3::new(cam.yaw.cos(), 0.0, cam.yaw.sin());
         let up = right.cross(cam.forward());
         let to_game = |v: glam29::Vec3| [v.x, -v.y, -v.z];
+        dynamic.clear();
         let mut bb_draws = Vec::new();
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
             for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
-                for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
-                    let mut info = buffer::Info::new();
-                    info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
-                    bb_draws.push((set, b.texture, b.blend, info));
-                }
+                emit(&mut dynamic, &mut bb_draws, set, b.texture, b.blend, b.vertices.iter().map(level::vertex));
             }
         }
+        lap(1, &mut t, &mut cost);
         // Buzz, from his move table's two layers and lit by the level's light, as the desktop
         // draws him (without blending between ticks); a box if the level has no model for
         // him. Not in first person but its entry and exit (the eye is inside him).
-        ts2::scene::set_model_light(Some(ts2::scene::ModelLight::new(game.lights.direction, game.lights.colour)));
+        let light = ts2::scene::ModelLight::new(game.lights.direction, game.lights.colour);
         if let Some(p) = game.player.as_ref().filter(|p| free || p.first_person < 3 || p.first_person == 5) {
-            match (model.as_ref(), p.anim.as_ref().and_then(|a| a.pose())) {
-                (Some(c), Some(pose)) => {
+            match (model.as_ref().zip(layout.as_ref()), p.anim.as_ref().and_then(|a| a.pose())) {
+                (Some((c, layout)), Some(pose)) => {
                     if !ts2::view::player_blinking(p) {
                         let layer = |(ai, f): (usize, f32)| anims.get(ai).map(|a| (a, f));
                         let overlay = ts2::view::player_overlay(p, &pose, &laser_table);
                         let matrices = ts2::scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay));
                         let yaw = p.facing as f32 / 4096.0 * std::f32::consts::TAU + std::f32::consts::PI;
-                        for b in ts2::scene::creature_batches_matrices(&ngn, c, p.pos.to_array(), yaw, 1.0, &matrices) {
-                            for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
-                                let mut info = buffer::Info::new();
-                                info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
-                                bb_draws.push((Set::Near, b.texture, b.blend, info));
-                            }
+                        posed.clear();
+                        layout.fill(p.pos.to_array(), yaw, 1.0, &matrices, Some(&light), &mut posed);
+                        let mut at = 0;
+                        for d in layout.draws() {
+                            emit(&mut dynamic, &mut bb_draws, Set::Near, d.texture, d.blend, posed[at..at + d.len()].iter().map(level::vertex));
+                            at += d.len();
                         }
                     }
                 }
-                _ => {
-                    let mut info = buffer::Info::new();
-                    info.add(buffer::Buffer::new(&play::marker(p.pos.to_array())), attrs.permutation()).unwrap();
-                    bb_draws.push((Set::Near, None, Blend::Opaque, info));
-                }
+                _ => emit(&mut dynamic, &mut bb_draws, Set::Near, None, Blend::Opaque, play::marker(p.pos.to_array()).into_iter()),
             }
         }
+        lap(2, &mut t, &mut cost);
         // Laser beams, facing the camera.
         // Thin, dark red and added on top: from behind Buzz the beam is mostly hidden by him, as
         // on the desktop; the impact's flash is what shows (particles, not drawn here yet).
         for b in game.lasers.beams_batches(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), beam_sprite) {
-            let v = level::vertices(&b);
-            if v.is_empty() {
-                continue;
-            }
-            let mut info = buffer::Info::new();
-            info.add(buffer::Buffer::new(&v), attrs.permutation()).unwrap();
-            bb_draws.push((Set::Near, b.texture, b.blend, info));
+            emit(&mut dynamic, &mut bb_draws, Set::Near, b.texture, b.blend, b.vertices.iter().map(level::vertex));
         }
         // Particles (0x445980): impacts, sparks, smoke, sparkles; facing the camera.
         {
@@ -273,14 +289,21 @@ fn main() {
             let u = r.cross(f).normalize_or_zero();
             let texture = |slot: i16| slots.get(&slot).copied();
             for b in game.particles.batches(&sprites, &texture, glam29::Vec3::from(to_game(r)), glam29::Vec3::from(to_game(u))) {
-                for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
-                    let mut info = buffer::Info::new();
-                    info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
-                    bb_draws.push((Set::Near, b.texture, b.blend, info));
-                }
+                emit(&mut dynamic, &mut bb_draws, Set::Near, b.texture, b.blend, b.vertices.iter().map(level::vertex));
             }
         }
+        // Into this frame's block, out of the CPU's cache for the GPU to read.
+        verts_built += dynamic.len();
+        let (block_info, block_ptr) = &blocks[block];
+        // SAFETY: `dynamic` never holds more than DYNAMIC vertices, the block's length; the GPU
+        // last read this block two frames ago, and the frame since began after it finished.
+        unsafe {
+            std::ptr::copy_nonoverlapping(dynamic.as_ptr(), *block_ptr, dynamic.len());
+            let _ = ctru_sys::GSPGPU_FlushDataCache(block_ptr.cast(), (dynamic.len() * std::mem::size_of::<level::Vertex>()) as u32);
+        }
 
+        draw_calls += draws.len() + bb_draws.len();
+        lap(3, &mut t, &mut cost);
         instance.render_frame_with(|mut frame| {
             target.clear(ClearFlags::ALL, SKY, 0);
             frame.select_render_target(&target).unwrap();
@@ -291,9 +314,9 @@ fn main() {
                 if set == Set::Far && !show_far {
                     continue;
                 }
-                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info));
-                let sprites = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, info)| (*t, *b, true, info));
-                for (tex, mode, two_sided, info) in scenery.chain(sprites) {
+                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None));
+                let moving = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, range)| (*t, *b, true, block_info, Some(range.clone())));
+                for (tex, mode, two_sided, info, range) in scenery.chain(moving) {
                     match tex.and_then(|t| textures.get(t)?.as_ref()) {
                         Some(t) => {
                             frame.bind_texture(texture::Index::Texture0, t);
@@ -303,12 +326,13 @@ fn main() {
                     }
                     frame.set_cull_face(if two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
                     blend(mode, set);
-                    let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, None);
+                    let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, range);
                 }
             }
             frame
         });
-        _kept = bb_draws;
+        block ^= 1;
+        lap(4, &mut t, &mut cost);
 
         frames += 1;
         if last.elapsed().as_secs() >= 2 {
@@ -316,10 +340,47 @@ fn main() {
             // Buzz's feet in game units, else the free camera's place.
             let p = game.player.as_ref().filter(|_| !free).map_or(ts2::view::world_to_game(cam.pos), |b| b.pos.to_array());
             print!("\x1b[28;1H{fps:4.1} fps  at {:6.0} {:6.0} {:6.0} ", p[0], p[1], p[2]);
+            let n = frames as f32;
+            let ms = cost.map(|c| c / n);
+            print!(
+                "\x1b[21;1Hms/frame  game {:5.1}  billbd {:5.1}\x1b[22;1H          buzz {:5.1}  fx     {:5.1}\x1b[23;1H          gpu  {:5.1}  total  {:5.1}\x1b[24;1Hticks/frame {:4.2}  draws {:4.0}\x1b[25;1Hvertices rebuilt/frame {:6.0}  ",
+                ms[0],
+                ms[1],
+                ms[2],
+                ms[3],
+                ms[4],
+                ms.iter().sum::<f32>(),
+                ticks_run as f32 / n,
+                draw_calls as f32 / n,
+                verts_built as f32 / n,
+            );
+            (cost, ticks_run, verts_built, draw_calls) = ([0.0; 5], 0, 0, 0);
             let _ = std::io::Write::flush(&mut std::io::stdout());
             (frames, last) = (0, std::time::Instant::now());
         }
     }
+}
+
+/// The most vertices of moving geometry a frame draws (a block's length; a draw's range is u16).
+const DYNAMIC: usize = 32768;
+
+/// Appends one draw of `set` to the frame's moving geometry: its vertices into `dynamic`, its
+/// range (inclusive, as `draw_arrays` takes it) into `draws`. An empty draw, or one that would
+/// overflow the block, is left out.
+fn emit(
+    dynamic: &mut Vec<level::Vertex>,
+    draws: &mut Vec<(Set, Option<usize>, Blend, std::ops::Range<u16>)>,
+    set: Set,
+    texture: Option<usize>,
+    blend: Blend,
+    vertices: impl ExactSizeIterator<Item = level::Vertex>,
+) {
+    let (start, n) = (dynamic.len(), vertices.len());
+    if n == 0 || start + n > DYNAMIC {
+        return;
+    }
+    dynamic.extend(vertices);
+    draws.push((set, texture, blend, start as u16..(start + n - 1) as u16));
 }
 
 /// Free camera: circle pad walks along the view, the D-pad turns, L and R sink and rise.
