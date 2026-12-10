@@ -49,6 +49,8 @@ pub struct Level {
     pub draws: Vec<Draw>,
     /// By the level file's texture index; `None` for textures no draw uses.
     pub images: Vec<Option<Image>>,
+    /// Camera-facing quads (code 5/6 groups: spindles, rails, webs), rebuilt every frame.
+    pub billboards: Vec<(Set, ts2::scene::Billboard)>,
     /// Where Buzz starts (world space) and the way he faces (radians), if the exe knows.
     pub start: Option<([f32; 3], f32)>,
     pub file_bytes: usize,
@@ -82,19 +84,19 @@ pub fn load(game: &Path, number: usize) -> Result<Level, String> {
         .and_then(|e| e.player_start(number).ok())
         .map(|s| (ts2::view::game_to_world(s.pos).to_array(), s.yaw_radians()));
 
-    let draws = draws(&ngn);
-    let used: std::collections::BTreeSet<usize> = draws.iter().filter_map(|d| d.texture).collect();
+    let (draws, billboards) = draws(&ngn);
+    let used: std::collections::BTreeSet<usize> = draws.iter().filter_map(|d| d.texture).chain(billboards.iter().filter_map(|(_, b)| b.texture)).collect();
     let images = ngn
         .textures
         .iter()
         .enumerate()
         .map(|(i, t)| used.contains(&i).then(|| ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY))).flatten().and_then(|img| tile(&img)))
         .collect();
-    Ok(Level { draws, images, start, file_bytes })
+    Ok(Level { draws, images, billboards, start, file_bytes })
 }
 
-/// The level's static scenery (special objects and billboards not yet), split into draws.
-fn draws(ngn: &Ngn) -> Vec<Draw> {
+/// The level's static scenery (special objects not yet), split into draws, and its billboards.
+fn draws(ngn: &Ngn) -> (Vec<Draw>, Vec<(Set, ts2::scene::Billboard)>) {
     let specials = ts2::specials::Specials::new(ngn);
     let sets = ts2::view::level_sets(ngn, &specials);
     let mut out = Vec::new();
@@ -111,12 +113,13 @@ fn draws(ngn: &Ngn) -> Vec<Draw> {
     }
     // Opaque before blended, within each set.
     out.sort_by_key(|d| (d.set == Set::Near, d.blend != Blend::Opaque));
-    out
+    let billboards = sets.far_bb.into_iter().map(|b| (Set::Far, b)).chain(sets.near_bb.into_iter().map(|b| (Set::Near, b))).collect();
+    (out, billboards)
 }
 
-fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {
-    let vertices: Vec<Vertex> = b
-        .vertices
+/// A batch's vertices as the shader reads them.
+pub fn vertices(b: &Batch) -> Vec<Vertex> {
+    b.vertices
         .iter()
         .map(|v| Vertex {
             pos: ts2::view::game_to_world(v.pos).to_array(),
@@ -125,7 +128,11 @@ fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {
             // Colour mode 1 of the desktop shader: bytes 1..=3 are the colour, byte 0 the alpha.
             color: [v.color[1], v.color[2], v.color[3], v.color[0]],
         })
-        .collect();
+        .collect()
+}
+
+fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {
+    let vertices = vertices(&b);
     for chunk in vertices.chunks(MAX_DRAW) {
         out.push(Draw { set, texture: b.texture, blend: b.blend, two_sided, vertices: chunk.to_vec() });
     }

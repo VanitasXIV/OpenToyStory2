@@ -3,7 +3,7 @@
 //! citro3d on the top screen with a free camera. The bottom screen shows what it costs.
 //!
 //! Controls: circle pad moves, D-pad turns, L/R go down/up, Y toggles the low-detail set,
-//! START quits.
+//! SELECT prints the view as a desktop `fix:` word, START quits.
 
 mod level;
 
@@ -78,7 +78,9 @@ fn main() {
             let img = img.as_ref()?;
             let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, texture::ColorFormat::Rgba8)).ok()?;
             t.load_image(&img.tiled, texture::Face::default()).ok()?;
-            t.set_filter(texture::Filter::Linear, texture::Filter::Linear);
+            // Nearest, as the desktop viewer samples them: linear filtering would also bleed the
+            // keyed green into the edges of cut-outs.
+            t.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
             t.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
             Some(t)
         })
@@ -99,20 +101,35 @@ fn main() {
         .func(texenv::Mode::BOTH, texenv::CombineFunc::Replace)
         .scale(texenv::Mode::RGB, texenv::Scale::X2);
 
+    let billboards: [Vec<ts2::scene::Billboard>; 2] =
+        [Set::Far, Set::Near].map(|s| level.billboards.iter().filter(|(bs, _)| *bs == s).map(|(_, b)| b.clone()).collect());
+    println!("billboards      {:6}", billboards[0].len() + billboards[1].len());
+
+    // `camera.txt` beside the game files, holding a desktop `fix:x,y,z,yaw,pitch` word, sets
+    // the first view; otherwise it starts just above Buzz's start.
     let (pos, yaw) = level.start.map_or(([0.0; 3], 0.0), |(p, y)| (p, y));
-    let mut cam = ts2::view::Camera { pos: glam29::Vec3::from(pos) + glam29::Vec3::new(0.0, 3.0, 0.0), yaw, pitch: -0.15 };
+    let mut cam = std::fs::read_to_string(format!("{GAME_DIR}/camera.txt"))
+        .ok()
+        .and_then(|s| parse_fix(&s))
+        .unwrap_or(ts2::view::Camera { pos: glam29::Vec3::from(pos) + glam29::Vec3::new(0.0, 3.0, 0.0), yaw, pitch: -0.15 });
     let mut show_far = true;
     let mut frames = 0u32;
     let mut last = std::time::Instant::now();
+    // Last frame's billboard buffers: kept until this frame has begun, when the GPU is done with them.
+    let mut _kept: Vec<(Set, Option<usize>, Blend, buffer::Info)> = Vec::new();
 
     while apt.main_loop() {
         hid.scan_input();
         let held = hid.keys_held();
-        if hid.keys_down().contains(KeyPad::START) {
+        let down = hid.keys_down();
+        if down.contains(KeyPad::START) {
             break;
         }
-        if hid.keys_down().contains(KeyPad::Y) {
+        if down.contains(KeyPad::Y) {
             show_far = !show_far;
+        }
+        if down.contains(KeyPad::SELECT) {
+            print!("\x1b[26;1Hfix:{:.2},{:.2},{:.2},{:.3},{:.3}      ", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch);
         }
         steer(&mut cam, &hid, held);
 
@@ -120,29 +137,49 @@ fn main() {
         let view = Matrix4::from(to_c3d(cam.view()));
         let mvp = projection * view;
 
+        // Billboards face the camera (game space: +Y down, +Z forward).
+        let right = glam29::Vec3::new(cam.yaw.cos(), 0.0, cam.yaw.sin());
+        let up = right.cross(cam.forward());
+        let game = |v: glam29::Vec3| [v.x, -v.y, -v.z];
+        let mut bb_draws = Vec::new();
+        for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
+            for b in ts2::scene::billboard_batches(list, game(right), game(up)) {
+                for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
+                    let mut info = buffer::Info::new();
+                    info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
+                    bb_draws.push((set, b.texture, b.blend, info));
+                }
+            }
+        }
+
         instance.render_frame_with(|mut frame| {
             target.clear(ClearFlags::ALL, SKY, 0);
             frame.select_render_target(&target).unwrap();
             frame.bind_program(&program);
             frame.set_attr_info(&attrs);
             frame.bind_vertex_uniform(projection_uniform, mvp);
-            for (d, info) in &draws {
-                if d.set == Set::Far && !show_far {
+            for set in [Set::Far, Set::Near] {
+                if set == Set::Far && !show_far {
                     continue;
                 }
-                match d.texture.and_then(|t| textures.get(t)?.as_ref()) {
-                    Some(t) => {
-                        frame.bind_texture(texture::Index::Texture0, t);
-                        frame.set_texenvs(&[textured]);
+                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info));
+                let sprites = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, info)| (*t, *b, true, info));
+                for (tex, mode, two_sided, info) in scenery.chain(sprites) {
+                    match tex.and_then(|t| textures.get(t)?.as_ref()) {
+                        Some(t) => {
+                            frame.bind_texture(texture::Index::Texture0, t);
+                            frame.set_texenvs(&[textured]);
+                        }
+                        None => frame.set_texenvs(&[untextured]),
                     }
-                    None => frame.set_texenvs(&[untextured]),
+                    frame.set_cull_face(if two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
+                    blend(mode, set);
+                    let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, None);
                 }
-                frame.set_cull_face(if d.two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
-                blend(d.blend, d.set);
-                let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, None);
             }
             frame
         });
+        _kept = bb_draws;
 
         frames += 1;
         if last.elapsed().as_secs() >= 2 {
@@ -187,7 +224,8 @@ fn steer(cam: &mut ts2::view::Camera, hid: &Hid, held: KeyPad) {
 
 /// Blending, depth writes and alpha test for a material's blend mode (0x4B6320). The original
 /// clears depth between the low-detail set and the detailed one, so the detailed set always
-/// covers it (0x4CDDD0); here the low-detail set, drawn first, neither tests nor writes depth.
+/// covers it (0x4CDDD0). Here each set gets its own half of the depth range instead (larger is
+/// nearer): the low-detail set [0, 0.5], the detailed set [0.5, 1]. Same result, no clear.
 fn blend(b: Blend, set: Set) {
     use ctru_sys::*;
     let (src, dst, write) = match b {
@@ -197,14 +235,25 @@ fn blend(b: Blend, set: Set) {
         Blend::Darken => (GPU_ZERO, GPU_ONE_MINUS_SRC_COLOR, GPU_WRITE_COLOR),
     };
     unsafe {
+        // citro3d's default map is (scale -1, offset 0): depth = -z, 0 far .. 1 near.
         match set {
-            Set::Far => citro3d_sys::C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR),
-            Set::Near => citro3d_sys::C3D_DepthTest(true, GPU_GREATER, write),
+            Set::Far => citro3d_sys::C3D_DepthMap(true, -0.5, 0.0),
+            Set::Near => citro3d_sys::C3D_DepthMap(true, -0.5, 0.5),
         }
+        citro3d_sys::C3D_DepthTest(true, GPU_GREATER, write);
         citro3d_sys::C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, src, dst, src, dst);
-        // Keyed texels (the PC textures' pure green) are cut out.
-        citro3d_sys::C3D_AlphaTest(true, GPU_GREATER, 0x10);
+        // Keyed texels (the PC textures' pure green) are cut out, at half alpha as the desktop
+        // shader does.
+        citro3d_sys::C3D_AlphaTest(true, GPU_GREATER, 0x7F);
     }
+}
+
+/// A desktop viewer `fix:x,y,z,yaw,pitch` word (world units, radians), as its F7 prints.
+fn parse_fix(s: &str) -> Option<ts2::view::Camera> {
+    let w = s.split_whitespace().find_map(|w| w.strip_prefix("fix:"))?;
+    let v: Vec<f32> = w.split(',').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let [x, y, z, yaw, pitch] = v[..] else { return None };
+    Some(ts2::view::Camera { pos: glam29::Vec3::new(x, y, z), yaw, pitch })
 }
 
 /// A matrix from the engine's glam to citro3d's.

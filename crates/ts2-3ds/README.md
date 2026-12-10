@@ -54,7 +54,11 @@ sd:/3ds/ts2/data/level01/level.ngn
   Homebrew Launcher waiting with Y (3dslink).
 
 Controls: circle pad moves (hold B to go faster), D-pad turns, L/R go down and up, Y shows or
-hides the low-detail mesh set, START exits.
+hides the low-detail mesh set, SELECT prints the view as a desktop `fix:` word, START exits.
+
+To compare with the desktop viewer from the same place, put a `fix:x,y,z,yaw,pitch` word (as
+the viewer's F7 or the 3DS's SELECT prints it) in `sd:/3ds/ts2/camera.txt`: the 3DS starts
+there, and `ts2-viewer --level 1 --shot out.png "hud:off fix:..."` renders the same view.
 
 ## Level 1, measured (Azahar 2127.1)
 
@@ -69,7 +73,10 @@ hides the low-detail mesh set, START exits.
 
 ## Known limits of this first renderer
 
-- The low-detail set is drawn first without depth; the original clears depth between the two
-  sets instead (0x4CDDD0). Far scenery can overlap itself wrongly.
-- No billboards, special objects (doors, movers), creatures or Buzz yet; no room culling.
-- Textures are resized to powers of two (nearest) and kept at RGBA8.
+- The original clears depth between the low-detail and the detailed set (0x4CDDD0); here each
+  set has its own half of the depth range, which gives the same result without a clear.
+- The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
+  sets are drawn in full.
+- Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
+- No special objects (doors, movers), creatures or Buzz yet; no room culling.
+- Textures are resized to powers of two and sampled nearest, as on the desktop; kept at RGBA8.
