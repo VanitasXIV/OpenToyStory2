@@ -1,0 +1,25 @@
+[package]
+name = "ts2-3ds"
+version = "0.1.0"
+edition = "2024"
+description = "The Nintendo 3DS front end of OpenToyStory2"
+publish = false
+license = "MIT"
+
+# Built only for the 3DS, with `cargo 3ds build` (see README.md here); kept out of the
+# workspace so desktop builds don't try to build it.
+[workspace]
+
+[dependencies]
+ts2 = { path = "../..", default-features = false }
+ctru-rs = { git = "https://github.com/rust3ds/ctru-rs" }
+
+[package.metadata.cargo-3ds]
+romfs_dir = "romfs"
+
+[profile.dev]
+# The engine is slow unoptimised; the 3DS has little CPU to spare.
+opt-level = 1
+
+[profile.release]
+lto = true
