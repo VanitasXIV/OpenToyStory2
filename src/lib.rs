@@ -47,6 +47,7 @@ pub mod particles;
 pub mod pause;
 pub mod pieces;
 pub mod pickups;
+pub mod play;
 pub mod png;
 pub mod rain;
 pub mod rewards;
@@ -59,6 +60,7 @@ pub mod sound;
 pub mod script;
 pub mod specials;
 pub mod texanim;
+pub mod tokens;
 pub mod view;
 
 pub mod music;

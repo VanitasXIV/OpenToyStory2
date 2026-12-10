@@ -807,6 +807,8 @@ struct Gfx {
 }
 
 struct Viewer {
+    /// The game itself: Buzz, the level and everything in it (the library's `Play`).
+    play: ts2::play::Play,
     ngn: ngn::Ngn,
     /// The level's background colours and horizon (level.raw packet 36).
     backdrop: Option<packets::Backdrop>,
@@ -823,10 +825,6 @@ struct Viewer {
     /// Drawing between ticks (the game runs at 60 ticks a second; a faster display would
     /// otherwise show each tick for an uneven 2 or 3 frames, so steady motion judders).
     interp: Interp,
-    /// The original follow camera (play mode) and whether it drives the view (V toggles).
-    orig_cam: Option<ts2::camera::Camera>,
-    /// The abilities the level's gates were last set up for (0x4A2080).
-    abilities_shown: u8,
     use_orig_cam: bool,
     keys: std::collections::HashSet<Key>,
     /// The controller, and those plugged in (none in `--shot`, which simulates one).
@@ -859,8 +857,6 @@ struct Viewer {
     billboards: [Vec<scene::Billboard>; 2],
     /// Room-by-room drawing, for the levels in `ROOM_CULLED_LEVELS`.
     cull: Option<RoomCull>,
-    world: game::World,
-    player: Option<game::Player>,
     /// Index of BUZZ (id 0) in `ngn.creatures`, if present.
     player_creature: Option<usize>,
     /// Original player start for this level, from the user's toy2.exe.
@@ -880,9 +876,6 @@ struct Viewer {
     player_yaw_offset: f32,
     jump_pressed: bool,
     collision_batch: Option<scene::Batch>,
-    random_table: Option<Vec<u8>>,
-    poles: Vec<ts2::formats::leveldat::Pole>,
-    ledges: (Vec<[[i32; 3]; 2]>, Vec<[[i32; 3]; 2]>),
     show_collision: bool,
     stomp_pressed: bool,
     /// Animation browsed with [ ] in play mode, shown on Buzz until 0 is pressed.
@@ -892,19 +885,11 @@ struct Viewer {
     speed: f32,
     color_mode: u32,
     alpha_test: bool,
-    /// Coins, tokens, batteries and power-ups (level.dat list 63 + special objects).
-    pickups: Option<ts2::pickups::Pickups>,
-    /// Special objects (moved, turned and hidden by pickups and level scripts), drawn each frame.
-    specials: ts2::specials::Specials,
-    boxes: Option<ts2::boxes::Boxes>,
-    script: Option<Box<dyn ts2::script::Script>>,
-    creatures: Option<ts2::creatures::Creatures>,
     jingles: Vec<Jingle>,
     hud: String,
     /// Left mouse button: the wrist laser (Square), pressed since the last update and held.
     fire_pressed: bool,
     fire_held: bool,
-    lasers: ts2::laser::Lasers,
     /// Sprite 9 (the beam): texture, texture size, cell size and cells 0–2.
     beam_sprite: Option<(usize, [f32; 2], [f32; 2], [[f32; 2]; 3])>,
     /// 0x4DF294: the laser arm pose's frame table.
@@ -913,9 +898,6 @@ struct Viewer {
     hud_state: ts2::hud::Hud,
     hud_sprites: Vec<Option<ts2::pickups::SpriteDef>>,
     hud_last: [i32; 3],
-    particles: ts2::particles::Particles,
-    /// List 58's sparkles (0x49FB40).
-    rewards: ts2::rewards::Rewards,
     /// First-person look (Q = L1, X = R1).
     look: ts2::look::FirstPerson,
     look_pressed: bool,
@@ -929,28 +911,13 @@ struct Viewer {
     jump_blocked: bool,
     /// Mouse motion waiting for first person's next tick (turn, tilt).
     fp_mouse: [f32; 2],
-    /// The token sequence (0x830CC4: 1 stop, 2 wait for him to stand, 9 menu, 3 / 4 victory),
-    /// the menu choice (0x830C94), a timer (0x52F2DC), menu presses and a frame count.
-    token_seq: u8,
-    token_choice: u8,
-    /// Mr Potato Head's missing part: hidden at the start (0x4A2080), shown once he has it
-    /// back (0x4A2480). The part number while hidden, -1 once done.
-    potato_part: i32,
-    token_timer: i32,
-    /// Deviation (owner's request): ticks since the exit's voice line started, while the
-    /// victory (token sequence 3 / 4) runs: drives `exit_pose`.
-    exit_tick: Option<u32>,
     menu_nav: i32,
     hud_frames: u32,
     /// The front end (title, menus, level select), when started without a level.
     front: Option<Front>,
-    /// The scene's level.dat lists.
-    level_lists: Vec<ts2::formats::leveldat::PointList>,
     /// Lens flares: 0x4F72D8, the level's lamps, and the graphics option (0x508D70 bit 0).
     flare_table: Vec<[i16; 6]>,
     lamps: ts2::flares::Lamps,
-    /// The light on Buzz (0x830D60).
-    lights: ts2::lights::Lights,
     lens_flare: bool,
     /// Escape in a level, and the level's end, for the front end to act on.
     quit_level: bool,
@@ -998,8 +965,6 @@ struct Viewer {
     hide_hud: bool,
     /// An Alt key is held (for Alt+Enter).
     alt_held: bool,
-    /// Game ticks since Buzz was put in the level.
-    ticks_run: u64,
     /// `--record-input`: the session being recorded (armed until Buzz is put in the level).
     recorder: Option<Recorder>,
     /// A recording being played back (`replay:` in `--shot`): its inputs, the next to apply,
@@ -1007,6 +972,8 @@ struct Viewer {
     replay: Option<(capture::InputLog, usize, u64)>,
     /// `only:token` / `token:appear` (capture tools): the one special object still drawn.
     isolate: Option<i32>,
+    /// `trace:` (capture tools): where the game's state goes after every update.
+    trace: Option<std::io::BufWriter<fs::File>>,
 }
 
 /// `--record-input <file>`: the inputs from Buzz's first spawn until play stops (F9, pause,
@@ -1681,7 +1648,7 @@ impl Viewer {
     /// What the controller's buttons mean now.
     fn pad_context(&self) -> gamepad::Context {
         use gamepad::Context::*;
-        match self.player.as_ref() {
+        match self.play.player.as_ref() {
             _ if self.demo.is_some() => Demo,
             _ if self.movie.is_some() => Menu,
             _ if self.pause.is_some() => Pause,
@@ -1752,7 +1719,7 @@ impl Viewer {
             return;
         }
         // Start (fresh): 0x49DFE0 pauses unless a level is ending.
-        if std::mem::take(&mut self.pause_pressed) && self.pause.is_none() && self.player.is_some() && !self.level_ended && !self.out_of_lives && self.demo.is_none() {
+        if std::mem::take(&mut self.pause_pressed) && self.pause.is_none() && self.play.player.is_some() && !self.level_ended && !self.out_of_lives && self.demo.is_none() {
             self.stop_recording("paused");
             self.pause = Some(ts2::pause::Pause::new(self.volumes.0, self.volumes.1));
             if let Some(a) = self.audio.as_mut() {
@@ -1794,7 +1761,7 @@ impl Viewer {
             if stop {
                 self.keys.clear();
                 self.fire_held = false;
-                self.player = None;
+                self.play.player = None;
                 if let Some(f) = self.front.as_mut() {
                     f.state.demo_done();
                 }
@@ -1812,7 +1779,7 @@ impl Viewer {
             && let Some(f) = self.front.as_mut()
         {
             f.state.game_over();
-            self.player = None;
+            self.play.player = None;
         }
         self.front_update(dt);
         // The keyboard and the controller together.
@@ -1820,7 +1787,7 @@ impl Viewer {
         let sticks = self.pad.state();
         let fwd = self.cam.forward();
         let right = fwd.cross(Vec3::Y).normalize_or_zero();
-        if let Some(player) = self.player.as_mut().filter(|_| self.pause.is_none()) {
+        if let Some(player) = self.play.player.as_mut().filter(|_| self.pause.is_none()) {
             // The keys as d-pad bits; the heading from them and the camera-to-Buzz angle as
             // the original reads a keyboard (0x414AF0 → 0x433F40).
             let dpad = [(Key::KeyW, game::pad::UP), (Key::KeyS, game::pad::DOWN), (Key::KeyA, game::pad::LEFT), (Key::KeyD, game::pad::RIGHT)]
@@ -1830,7 +1797,7 @@ impl Viewer {
             // 0x52F3AC is the camera's ideal orbit position (+0xC), so the reference is its
             // orbit yaw; the free camera uses its own position.
             // In first person the view's facing (Deviation (mod): only a mod walks there).
-            let to_buzz = match self.orig_cam.as_ref().filter(|_| self.use_orig_cam && player.first_person != 4) {
+            let to_buzz = match self.play.orig_cam.as_ref().filter(|_| self.use_orig_cam && player.first_person != 4) {
                 _ if player.first_person == 4 => player.facing,
                 Some(c) => c.yaw & 0xFFF,
                 None => {
@@ -1846,7 +1813,7 @@ impl Viewer {
                 [r.sin() * m, r.cos() * m]
             });
             // In a conversation Buzz stands still; jump and Square go to the speech box.
-            let talking = self.script.as_ref().is_some_and(|l| l.cutscene.is_some() || l.look.is_some());
+            let talking = self.play.script.as_ref().is_some_and(|l| l.cutscene.is_some() || l.look.is_some());
             if talking {
                 self.talk_jump |= std::mem::take(&mut self.jump_pressed);
                 self.talk_square |= std::mem::take(&mut self.fire_pressed);
@@ -1912,7 +1879,7 @@ impl Viewer {
             };
             // Boxes and the level script run inside each tick, just before Buzz moves (0x433700
             // is called from 0x436220 there).
-            let (boxes, specials, script) = (&mut self.boxes, &mut self.specials, &mut self.script);
+            let (boxes, specials, script) = (&mut self.play.boxes, &mut self.play.specials, &mut self.play.script);
             // What the last tick started from, however many ticks this frame runs: blending
             // from further back makes a slow frame jump backwards.
             let mut buzz_before = player.pos;
@@ -1921,7 +1888,7 @@ impl Viewer {
             // Ticks before the last one run the camera here, on Buzz as that tick left him; the
             // last runs below, with its focus.
             let mut ran = 0;
-            let (orig_cam, follow) = (&mut self.orig_cam, self.use_orig_cam);
+            let (orig_cam, follow) = (&mut self.play.orig_cam, self.use_orig_cam);
             if let Some(c) = orig_cam.as_mut() {
                 c.passive = !self.active_camera;
                 // Deviation: the right stick swings the camera round him.
@@ -1934,7 +1901,7 @@ impl Viewer {
             if let (Some(l), Some(c)) = (script.as_mut(), orig_cam.as_ref()) {
                 l.view = (c.pos, c.look_yaw);
             }
-            let ticks = player.update_with(&self.world, input, dt, &mut |p, w| {
+            let ticks = player.update_with(&self.play.world, input, dt, &mut |p, w| {
                 buzz_before = p.pos;
                 facing_before = p.facing;
                 specials_before = specials.objects.iter().map(|(&id, s)| (id, s.pos)).collect();
@@ -1955,7 +1922,7 @@ impl Viewer {
                     }
                 }
             });
-            self.ticks_run += ticks as u64;
+            self.play.ticks_run += ticks as u64;
             if ticks > 0 {
                 self.interp.buzz_prev = Some(buzz_before);
                 self.interp.facing_prev = Some(facing_before);
@@ -1979,7 +1946,7 @@ impl Viewer {
             // (deviation), as with the mouse.
             let aim = [[sticks.right[0], -sticks.right[1]], if fp_move { [0; 2] } else { sticks.left }].into_iter().find(|s| game::stick_bits(*s) != 0);
             let aim_bits = aim.map_or(0, game::stick_bits);
-            if let Some(cr) = self.creatures.as_mut() {
+            if let Some(cr) = self.play.creatures.as_mut() {
                 for t in 0..ticks {
                     let pad = ts2::look::Pad {
                         // Deviation (mod): walking in first person, the keys move him; the mouse looks.
@@ -1998,7 +1965,7 @@ impl Viewer {
                         },
                     };
                     if player.first_person != 0 {
-                        self.look.tick(player, cr, &mut self.particles, &mut self.specials, &self.world, pad);
+                        self.look.tick(player, cr, &mut self.play.particles, &mut self.play.specials, &self.play.world, pad);
                         // Deviation (mod): a play-as creature isn't Buzz: no helmet and arms;
                         // `[first_person]` can drop either.
                         let (helmet, arms) = match fp_mod {
@@ -2008,19 +1975,19 @@ impl Viewer {
                         };
                         for (k, id) in ts2::look::MODEL.into_iter().enumerate() {
                             if !(if k == 0 { helmet } else { arms }) {
-                                self.specials.set_scale(id, [0; 3]);
+                                self.play.specials.set_scale(id, [0; 3]);
                             }
                         }
                     }
                 }
             }
             // A script's look-at scene (0x4020F0) takes the camera and ends first person.
-            if player.first_person != 0 && self.script.as_ref().is_some_and(|l| l.look.is_some()) {
-                self.look.cancel(player, &mut self.particles, &mut self.specials);
+            if player.first_person != 0 && self.play.script.as_ref().is_some_and(|l| l.look.is_some()) {
+                self.look.cancel(player, &mut self.play.particles, &mut self.play.specials);
             }
             if was_fp && player.first_person == 0 {
                 // Back behind him (state 5 resets the follow camera).
-                self.orig_cam = Some(ts2::camera::Camera::new(player));
+                self.play.orig_cam = Some(ts2::camera::Camera::new(player));
             }
             if let Some(a) = self.audio.as_mut() {
                 for id in self.look.sounds.drain(..) {
@@ -2030,16 +1997,16 @@ impl Viewer {
             // The camera as the tick before the last left it, when this frame ran several.
             let mut cam_before = None;
             if player.first_person == 0
-                && let Some(c) = self.orig_cam.as_mut()
+                && let Some(c) = self.play.orig_cam.as_mut()
             {
-                c.focus = self.creatures.as_mut().and_then(|cr| cr.boss.focus.take());
+                c.focus = self.play.creatures.as_mut().and_then(|cr| cr.boss.focus.take());
                 if ticks > 0 {
                     if ticks > 1 {
                         cam_before = Some(c.clone());
                     }
                     // Deviation (mod): a play-as mod's `camera_distance`.
                     c.target_distance = self.play_as.as_ref().map_or(ts2::camera::DISTANCE, |p| p.camera_distance);
-                    c.tick(player, &self.world);
+                    c.tick(player, &self.play.world);
                     let t = std::mem::take(&mut c.turn_buzz);
                     if t != 0 {
                         player.set_facing((player.facing + t) & 0xFFF);
@@ -2066,11 +2033,12 @@ impl Viewer {
             // Follow camera: orbit behind the player at chest height.
             let target = game_to_world(player.pos.to_array()) + Vec3::Y * 1.2;
             match self
+                .play
                 .orig_cam
                 .as_ref()
                 .filter(|_| self.use_orig_cam && player.first_person == 0)
             {
-                _ if let Some(c) = scene_camera(self.script.as_deref()) => self.cam = c,
+                _ if let Some(c) = scene_camera(self.play.script.as_deref()) => self.cam = c,
                 _ if player.first_person != 0 => {
                     let e = ts2::look::FirstPerson::eye(player);
                     self.cam.pos = game_to_world(e.map(|v| v as f32 / 32.0));
@@ -2086,7 +2054,7 @@ impl Viewer {
             // Buzz's update, before 0x4086F0).
             let cam_game = world_to_game(self.cam.pos);
             let shots: Vec<game::Shot> = player.shots.drain(..).collect();
-            if let Some(cr) = self.creatures.as_mut() {
+            if let Some(cr) = self.play.creatures.as_mut() {
                 let cg = Vec3::from(cam_game);
                 let f = self.cam.forward();
                 let cf = Vec3::new(f.x, -f.y, -f.z);
@@ -2105,9 +2073,9 @@ impl Viewer {
                         let d = slots[i] - cg;
                         d.dot(cf) > d.length() * 0.6
                     };
-                    let events = self.lasers.fire(shot, muzzle, player, &self.world, cr, &visible);
+                    let events = self.play.lasers.fire(shot, muzzle, player, &self.play.world, cr, &visible);
                     if weapon.is_some_and(|w| w.spec.shot == ts2::modding::ShotStyle::Bullet) {
-                        self.lasers.bulletize();
+                        self.play.lasers.bulletize();
                     }
                     for ev in events {
                         match ev {
@@ -2120,14 +2088,14 @@ impl Viewer {
                                     1 => (10, 5),
                                     _ => (0x49, 2),
                                 };
-                                self.particles.spawn(at, t, m);
+                                self.play.particles.spawn(at, t, m);
                                 if wall {
-                                    self.particles.spawn(at, 5, 2);
+                                    self.play.particles.spawn(at, 5, 2);
                                 }
                                 for _ in 0..5 {
-                                    if let Some(k) = self.particles.spawn(at, 4, 4) {
-                                        let r = self.particles.rand() as i32;
-                                        self.particles.slots[k].life = (r & 0xF) * 2 + 0x18;
+                                    if let Some(k) = self.play.particles.spawn(at, 4, 4) {
+                                        let r = self.play.particles.rand() as i32;
+                                        self.play.particles.slots[k].life = (r & 0xF) * 2 + 0x18;
                                     }
                                 }
                             }
@@ -2139,7 +2107,7 @@ impl Viewer {
                 // targeted; else straight (0x48) at a third of full speed along the aim.
                 let disc_shots: Vec<game::Shot> = player.disc_shots.drain(..).collect();
                 for shot in disc_shots {
-                    if self.particles.discs_in_flight() >= 6 {
+                    if self.play.particles.discs_in_flight() >= 6 {
                         continue;
                     }
                     let a = shot.yaw as f32 / 4096.0 * std::f32::consts::TAU;
@@ -2157,10 +2125,10 @@ impl Viewer {
                     match target {
                         Some(t) => {
                             if let Some(k) =
-                                self.particles
+                                self.play.particles
                                     .create(muzzle, [0, -2, 0], shot.yaw << 2, 0, 0, 0x47)
                             {
-                                self.particles.slots[k].target = Some(t);
+                                self.play.particles.slots[k].target = Some(t);
                             }
                         }
                         None => {
@@ -2170,7 +2138,7 @@ impl Viewer {
                                 -sin(shot.pitch) / 3,
                                 (sin(shot.yaw + 0x400) * flat >> 14) / 3,
                             ];
-                            self.particles.create(muzzle, vel, 0, 0, 0, 0x48);
+                            self.play.particles.create(muzzle, vel, 0, 0, 0, 0x48);
                         }
                     }
                     sounds.push((0x54, player.pos_obj()));
@@ -2179,60 +2147,60 @@ impl Viewer {
                 cr.sounds.extend(sounds);
             }
             for (at, t, m, angle) in player.effects.drain(..) {
-                if let Some(k) = self.particles.spawn(at, t, m) {
-                    self.particles.slots[k].angle = angle & 0xFFF;
+                if let Some(k) = self.play.particles.spawn(at, t, m) {
+                    self.play.particles.slots[k].angle = angle & 0xFFF;
                 }
             }
             if std::mem::take(&mut player.rocket_lit) {
-                self.particles
+                self.play.particles
                     .rocket_flames(player.pos_obj(), player.rocket);
             }
             if player.rocket == 0 && std::mem::replace(&mut self.rocket_on, false) {
-                self.particles.end_rocket_flames();
+                self.play.particles.end_rocket_flames();
             }
             self.rocket_on |= player.rocket > 0;
-            self.particles.buzz_vel = player.vel;
-            self.particles.camera = cam_game.map(|v| (v * 32.0) as i32);
+            self.play.particles.buzz_vel = player.vel;
+            self.play.particles.camera = cam_game.map(|v| (v * 32.0) as i32);
             for _ in 0..ticks {
-                if let Some(cr) = self.creatures.as_ref() {
-                    self.particles.aims = cr.aims();
+                if let Some(cr) = self.play.creatures.as_ref() {
+                    self.play.particles.aims = cr.aims();
                 }
-                self.particles
-                    .tick(&self.world, (player.pos_obj(), player.facing));
-                if let Some(sprite) = self.script.as_ref().and_then(|l| l.rain) {
+                self.play.particles
+                    .tick(&self.play.world, (player.pos_obj(), player.facing));
+                if let Some(sprite) = self.play.script.as_ref().and_then(|l| l.rain) {
                     let rain = self
                         .rain
                         .get_or_insert_with(|| ts2::rain::Rain::new(sprite));
                     let f = self.cam.forward();
                     let yaw = ts2::boxes::angle12(f.x, -f.z);
                     let water = (player.water.0 != 0).then_some(player.water.1);
-                    let cam = self.particles.camera;
+                    let cam = self.play.particles.camera;
                     rain.tick(
-                        &self.world,
-                        &mut self.particles,
+                        &self.play.world,
+                        &mut self.play.particles,
                         cam,
                         yaw,
                         player.vel[1],
                         water,
                     );
                 }
-                self.rewards
-                    .tick(self.particles.camera, &mut self.particles);
-                if let Some(b) = self.boxes.as_mut() {
+                self.play.rewards
+                    .tick(self.play.particles.camera, &mut self.play.particles);
+                if let Some(b) = self.play.boxes.as_mut() {
                     for k in b.put_out.drain(..) {
-                        self.rewards.put_out(k, 0, &mut self.particles);
+                        self.play.rewards.put_out(k, 0, &mut self.play.particles);
                     }
                 }
-                if let Some(l) = self.script.as_mut() {
+                if let Some(l) = self.play.script.as_mut() {
                     for (k, g) in l.put_out.drain(..) {
-                        self.rewards.put_out(k, g, &mut self.particles);
+                        self.play.rewards.put_out(k, g, &mut self.play.particles);
                     }
                     for t in l.pop.drain(..) {
-                        for p in self.particles.slots.iter_mut().filter(|p| p.life > 0 && p.typ == t) {
+                        for p in self.play.particles.slots.iter_mut().filter(|p| p.life > 0 && p.typ == t) {
                             p.life = 1;
                         }
                     }
-                    if let Some(pk) = self.pickups.as_mut() {
+                    if let Some(pk) = self.play.pickups.as_mut() {
                         if std::mem::take(&mut l.collect_reset) {
                             pk.collectables = 0;
                         }
@@ -2242,14 +2210,14 @@ impl Viewer {
                         l.collected = pk.collectables;
                     }
                     for (i, shown) in l.pickups.drain(..) {
-                        if let Some(pk) = self.pickups.as_mut() {
+                        if let Some(pk) = self.play.pickups.as_mut() {
                             pk.show_item(i, shown);
                         }
                     }
                 }
-                self.particles.touch(player.pos_obj(), player.spin > 0x14 || player.super_spinning());
-                self.lasers.tick();
-                let coins = self.pickups.as_ref().map_or(0, |p| p.coins);
+                self.play.particles.touch(player.pos_obj(), player.spin > 0x14 || player.super_spinning());
+                self.play.lasers.tick();
+                let coins = self.play.pickups.as_ref().map_or(0, |p| p.coins);
                 let now = [player.lives, player.health, coins];
                 for (k, el) in [ts2::hud::LIVES, ts2::hud::HEALTH, ts2::hud::COINS].into_iter().enumerate() {
                     if now[k] != self.hud_last[k] {
@@ -2267,12 +2235,12 @@ impl Viewer {
                     power: player.power,
                     discs: player.disc_ammo,
                     hooks: player.hook_ammo,
-                    sheep: self.creatures.as_ref().map_or(0, |c| c.sheep),
-                    race: self.script.as_ref().map_or(0, |l| l.race),
-                    laps: self.script.as_ref().map_or(0, |l| l.laps),
-                    boss: self.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| self.creatures.as_ref().map_or(0, |c| c.boss.bar)),
-                    boss_on: self.script.as_ref().is_some_and(|l| l.boss_hud),
-                    collected: challenge_count(self.script.as_deref(), self.pickups.as_ref()),
+                    sheep: self.play.creatures.as_ref().map_or(0, |c| c.sheep),
+                    race: self.play.script.as_ref().map_or(0, |l| l.race),
+                    laps: self.play.script.as_ref().map_or(0, |l| l.laps),
+                    boss: self.play.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| self.play.creatures.as_ref().map_or(0, |c| c.boss.bar)),
+                    boss_on: self.play.script.as_ref().is_some_and(|l| l.boss_hud),
+                    collected: challenge_count(self.play.script.as_deref(), self.play.pickups.as_ref()),
                 };
                 self.hud_state.tick(&hud_status);
                 // 0x49FD40: the countdown's tick (owned sound 0x5E, fixed volumes).
@@ -2284,7 +2252,7 @@ impl Viewer {
                 // 0x49EAC0: the miniboss theme while the boss bar shows, the race theme while
                 // the laps show with a race on (0x52F2F8 ≥ 2), else the level's own.
                 if let Some(level_track) = self.level_track.filter(|_| self.theme_events) {
-                    let race = self.script.as_ref().map_or(0, |l| l.race);
+                    let race = self.play.script.as_ref().map_or(0, |l| l.race);
                     let want = ts2::music::theme(level_track, self.hud_state.showing(ts2::hud::BOSS), self.hud_state.showing(ts2::hud::LAPS), race);
                     if self.music_track != Some(want)
                         && let (Some(a), Some(game)) = (self.audio.as_mut(), self.game_dir.as_ref())
@@ -2295,24 +2263,24 @@ impl Viewer {
                 }
             }
             // Creatures (0x4086F0) near the camera.
-            if let Some(cr) = self.creatures.as_mut() {
+            if let Some(cr) = self.play.creatures.as_mut() {
                 let cam_obj = cam_game.map(|v| (v * 32.0) as i32);
-                cr.discs_out = player.disc_ammo != 0 && self.particles.discs_in_flight() > 0;
+                cr.discs_out = player.disc_ammo != 0 && self.play.particles.discs_in_flight() > 0;
                 cr.buzz_firing = player.laser != 0;
                 cr.flares.clear();
                 for k in 0..ticks {
                     if k + 1 == ticks {
                         self.interp.creatures_prev = cr.slots.iter().map(|c| c.pos).collect();
                     }
-                    cr.tick(&self.world, cam_obj, player.pos_obj());
+                    cr.tick(&self.play.world, cam_obj, player.pos_obj());
                     cr.contact(player);
                 }
                 for r in cr.particles.drain(..) {
-                    self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
+                    self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
                 }
                 for (r, life) in cr.lasting.drain(..) {
-                    if let Some(k) = self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ) {
-                        self.particles.slots[k].life = life;
+                    if let Some(k) = self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ) {
+                        self.play.particles.slots[k].life = life;
                     }
                 }
                 // Routines that hurt Buzz, and beams they draw this frame.
@@ -2320,56 +2288,57 @@ impl Viewer {
                     player.hurt(angle, mode);
                 }
                 if ticks > 0 {
-                    self.lasers.ribbons = cr
+                    self.play.lasers.ribbons = cr
                         .ribbons
                         .drain(..)
                         .map(|(start, end, color, width)| ts2::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color, width })
                         .collect();
                     // The grappling hook's rope (0x44E100 type 0x22: brown, 0x1E wide).
                     if let Some((start, end)) = player.rope {
-                        self.lasers.ribbons.push(ts2::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color: [0x80, 0x60, 0x20], width: 0x1E });
+                        self.play.lasers.ribbons.push(ts2::laser::Beam { start, end, step: [0; 3], life: 0x20, steps: 1, color: [0x80, 0x60, 0x20], width: 0x1E });
                     }
                 }
-                if let Some(l) = self.script.as_mut() {
+                if let Some(l) = self.play.script.as_mut() {
                     for r in l.particles.drain(..) {
-                        self.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
+                        self.play.particles.create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ);
                     }
                     for (r, life) in l.lasting.drain(..) {
                         if let Some(k) = self
+                            .play
                             .particles
                             .create(r.pos, r.vel, r.gravity, r.angle, r.spin, r.typ)
                         {
-                            self.particles.slots[k].life = life;
+                            self.play.particles.slots[k].life = life;
                         }
                     }
                     for (at, t, m, vel, spin) in l.kicked.drain(..) {
-                        if let Some(k) = self.particles.spawn(at, t, m) {
-                            self.particles.slots[k].vel = vel;
-                            self.particles.slots[k].spin = spin;
+                        if let Some(k) = self.play.particles.spawn(at, t, m) {
+                            self.play.particles.slots[k].vel = vel;
+                            self.play.particles.slots[k].spin = spin;
                         }
                     }
                     for (at, t, m, spin, floor) in l.drops.drain(..) {
-                        if let Some(k) = self.particles.spawn(at, t, m) {
-                            self.particles.slots[k].spin = spin;
-                            self.particles.slots[k].floor = Some(floor);
+                        if let Some(k) = self.play.particles.spawn(at, t, m) {
+                            self.play.particles.slots[k].spin = spin;
+                            self.play.particles.slots[k].floor = Some(floor);
                         }
                     }
                     for (at, t, m, spin, life) in l.spawns.drain(..) {
-                        if let Some(k) = self.particles.spawn(at, t, m) {
-                            self.particles.slots[k].spin = spin;
+                        if let Some(k) = self.play.particles.spawn(at, t, m) {
+                            self.play.particles.slots[k].spin = spin;
                             if let Some(life) = life {
-                                self.particles.slots[k].life = life;
+                                self.play.particles.slots[k].life = life;
                             }
                         }
                     }
                 }
                 for (at, t, m, spin) in cr.spawns.drain(..) {
-                    if let Some(k) = self.particles.spawn(at, t, m) {
-                        self.particles.slots[k].spin = spin;
+                    if let Some(k) = self.play.particles.spawn(at, t, m) {
+                        self.play.particles.slots[k].spin = spin;
                     }
                 }
-                if let Some(l) = self.script.as_mut() {
-                    let coins = self.pickups.as_ref().map_or(0, |p| p.coins);
+                if let Some(l) = self.play.script.as_mut() {
+                    let coins = self.play.pickups.as_ref().map_or(0, |p| p.coins);
                     // Mr Potato Head (creature 9) is missing his part until it's handed over: the
                     // level's item number, and for item 1 parts 0xB, 0xC and 0xF too.
                     let item = l.item;
@@ -2386,16 +2355,16 @@ impl Viewer {
                             }
                         }
                     };
-                    if self.potato_part == 0 && item > 0 {
-                        self.potato_part = item;
+                    if self.play.potato_part == 0 && item > 0 {
+                        self.play.potato_part = item;
                         set(&mut self.ngn, item, true);
-                    } else if self.potato_part > 0 && item == 0 {
-                        set(&mut self.ngn, self.potato_part, false);
-                        self.potato_part = -1;
+                    } else if self.play.potato_part > 0 && item == 0 {
+                        set(&mut self.ngn, self.play.potato_part, false);
+                        self.play.potato_part = -1;
                     }
-                    l.tokens = self.pickups.as_ref().map_or(0, |p| p.tokens);
+                    l.tokens = self.play.pickups.as_ref().map_or(0, |p| p.tokens);
                     for t in 0..ticks {
-                        l.step_creatures(&self.world, &mut self.specials, player, cr, coins);
+                        l.step_creatures(&self.play.world, &mut self.play.specials, player, cr, coins);
                         if !std::mem::take(&mut l.look_ticked) {
                             l.tick_look();
                             l.look_ticked = false;
@@ -2403,7 +2372,7 @@ impl Viewer {
                         // A conversation starting: Buzz and the character take their places.
                         if let Some((at, facing, slot)) = l.staging.take() {
                             let g = Vec3::from(at[0].map(|v| v as f32 / 32.0));
-                            player.pos = self.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z));
+                            player.pos = self.play.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z));
                             player.vel = [0; 3];
                             player.set_facing(facing[0]);
                             if let Some(c) = cr.slots.get_mut(slot) {
@@ -2429,12 +2398,12 @@ impl Viewer {
                                         l.cutscene = None;
                                         if let Some(k) = token {
                                             l.given[k] = true;
-                                            if let Some(at) = self.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
+                                            if let Some(at) = self.play.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
                                                 l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
                                             }
                                         }
                                         // The follow camera picks up behind him again.
-                                        self.orig_cam = Some(ts2::camera::Camera::new(player));
+                                        self.play.orig_cam = Some(ts2::camera::Camera::new(player));
                                         break;
                                     }
                                 }
@@ -2443,22 +2412,22 @@ impl Viewer {
                     }
                     cr.sounds.append(&mut l.sounds);
                     // Mr Potato Head's gift: the shield's cage opens.
-                    if l.abilities != self.abilities_shown
-                        && let Some(pk) = self.pickups.as_mut()
+                    if l.abilities != self.play.abilities_shown
+                        && let Some(pk) = self.play.pickups.as_mut()
                     {
                         // 0x4A27A0: the gates of the abilities now held open.
                         for (cage, mover) in pk.open_gates(l.abilities) {
-                            self.specials.set_scale(cage, [0; 3]);
-                            self.world.set_mover(mover, false);
+                            self.play.specials.set_scale(cage, [0; 3]);
+                            self.play.world.set_mover(mover, false);
                         }
-                        self.abilities_shown = l.abilities;
+                        self.play.abilities_shown = l.abilities;
                     }
                     for k in l.reveals.drain(..).collect::<Vec<_>>() {
-                        if let Some(at) = self.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
+                        if let Some(at) = self.play.pickups.as_mut().and_then(|pk| pk.reveal_token_animated(k)) {
                             l.look_at(at.map(|v| v * 32), player.pos_obj(), 0xB4, 0x10);
                         }
                     }
-                    if let Some(pk) = self.pickups.as_mut() {
+                    if let Some(pk) = self.play.pickups.as_mut() {
                         for (k, at) in l.token_moves.drain(..) {
                             pk.move_token(k, at);
                         }
@@ -2487,30 +2456,30 @@ impl Viewer {
                     let ts2::creatures::Event::Died { pos, coin, centre, burst, slot } = ev;
                     // 0x405D20: fireballs come with a flash.
                     if burst > 0 {
-                        self.lights.add((centre, 0xF08000, 0x20, slot as i64));
+                        self.play.lights.add((centre, 0xF08000, 0x20, slot as i64));
                     }
                     // 0x405D20's burst: fireballs, or sparkles and smoke.
                     for n in 0..burst.unsigned_abs() as i32 {
                         if burst > 0 {
-                            if let Some(k) = self.particles.spawn(centre, 0x23, 0xE) {
-                                let r = self.particles.rand() as i32;
-                                self.particles.slots[k].spin = r - 0x80;
+                            if let Some(k) = self.play.particles.spawn(centre, 0x23, 0xE) {
+                                let r = self.play.particles.rand() as i32;
+                                self.play.particles.slots[k].spin = r - 0x80;
                             }
                         } else {
-                            if let Some(k) = self.particles.spawn(centre, 99, (n as usize & 1) * 10 + 4) {
-                                let (a, b, c, d) = (self.particles.rand() as i32, self.particles.rand() as i32, self.particles.rand(), self.particles.rand() as i32);
-                                let p = &mut self.particles.slots[k];
+                            if let Some(k) = self.play.particles.spawn(centre, 99, (n as usize & 1) * 10 + 4) {
+                                let (a, b, c, d) = (self.play.particles.rand() as i32, self.play.particles.rand() as i32, self.play.particles.rand(), self.play.particles.rand() as i32);
+                                let p = &mut self.play.particles.slots[k];
                                 p.vel[1] -= 0x100;
                                 p.life = (a & 0x1F) + 0x78;
                                 p.rgb = [(b & 0x7F) as u8 + 0x40; 3];
                                 p.spin = if c & 1 == 0 { -0x40 - (d & 0x3F) } else { (d & 0x3F) + 0x40 };
                             }
-                            self.particles.spawn(centre, 0x11, 4);
+                            self.play.particles.spawn(centre, 0x11, 4);
                         }
                     }
                     // The coin is a particle (type 0x3D) that bounces and is picked up by touch.
                     if coin {
-                        self.particles.create([pos[0], pos[1] - 0x1000, pos[2]], [0, -0x800, 0], 0x80, 0, 0, 0x3D);
+                        self.play.particles.create([pos[0], pos[1] - 0x1000, pos[2]], [0, -0x800, 0], 0x80, 0, 0, 0x3D);
                     }
                 }
             }
@@ -2529,7 +2498,7 @@ impl Viewer {
                 let (at, facing) = match self.start {
                     Some(s) => {
                         let g = Vec3::from(s.pos);
-                        (self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)), s.angle as i32)
+                        (self.placed.map_or_else(|| self.play.world.start_floor(g), |p| p.feet(&self.play.world)), s.angle as i32)
                     }
                     None => (player.spawn, 0),
                 };
@@ -2544,14 +2513,14 @@ impl Viewer {
             let f = self.cam.forward();
             let (right_g, fwd_g) = (to_game(f.cross(Vec3::Y)).normalize_or_zero(), to_game(f).normalize_or_zero());
             let listener = Vec3::from(cam_game);
-            let mut creature_sounds: Vec<(u16, [i32; 3])> = self.creatures.as_mut().map(|c| c.sounds.drain(..).collect()).unwrap_or_default();
-            let owned: Vec<(u16, [i32; 3], usize)> = self.creatures.as_mut().map(|c| c.owned_sounds.drain(..).collect()).unwrap_or_default();
+            let mut creature_sounds: Vec<(u16, [i32; 3])> = self.play.creatures.as_mut().map(|c| c.sounds.drain(..).collect()).unwrap_or_default();
+            let owned: Vec<(u16, [i32; 3], usize)> = self.play.creatures.as_mut().map(|c| c.owned_sounds.drain(..).collect()).unwrap_or_default();
             if let Some(a) = self.audio.as_mut() {
                 for (id, at, slot) in owned {
                     a.play(id, false, OWNER_CREATURES + 1 + slot as u32, Vec3::from(at.map(|v| v as f32 / 32.0)) - listener, right_g, fwd_g);
                 }
             }
-            if let (Some(cr), Some(a)) = (self.creatures.as_mut(), self.audio.as_ref()) {
+            if let (Some(cr), Some(a)) = (self.play.creatures.as_mut(), self.audio.as_ref()) {
                 for (id, at) in cr.boss.jingles.drain(..) {
                     let pos = Vec3::from(at.map(|v| v as f32 / 32.0));
                     self.jingles.push(Jingle { steps: a.bank.jingle(id).to_vec(), next: 0, timer: 0, pos });
@@ -2559,14 +2528,14 @@ impl Viewer {
             }
             // The light on Buzz (0x49EE50, 0x49EEE0) and what feeds it.
             {
-                if let Some(cr) = self.creatures.as_mut() {
+                if let Some(cr) = self.play.creatures.as_mut() {
                     for f in cr.lights.drain(..) {
-                        self.lights.add(f);
+                        self.play.lights.add(f);
                     }
                 }
-                if let Some(l) = self.script.as_mut() {
+                if let Some(l) = self.play.script.as_mut() {
                     for f in l.lights.drain(..) {
-                        self.lights.add(f);
+                        self.play.lights.add(f);
                     }
                     self.lamps.tint = l.lamp_tint;
                 }
@@ -2576,22 +2545,22 @@ impl Viewer {
                     // 0x41AA10: lit from one spot, or green by a '?' blob while there is one.
                     let d = [0x348D - buzz[0], -0x336DB - buzz[1], -0x30D5 - buzz[2]].map(|v| (v >> 7) as f32);
                     let n = Vec3::from(d).normalize_or_zero() * 4096.0;
-                    self.lights.set_base([(n.x as i32) >> 2, (n.y as i32) >> 2, (n.z as i32) >> 2], 0xC0C000);
-                    let blob = self.particles.slots.iter().find(|p| p.typ == 0x3F && p.life > 0).map(|p| (p.pos, [0, 0xFF, 0], -3));
-                    self.lights.set_lamp(blob);
+                    self.play.lights.set_base([(n.x as i32) >> 2, (n.y as i32) >> 2, (n.z as i32) >> 2], 0xC0C000);
+                    let blob = self.play.particles.slots.iter().find(|p| p.typ == 0x3F && p.life > 0).map(|p| (p.pos, [0, 0xFF, 0], -3));
+                    self.play.lights.set_lamp(blob);
                 } else {
-                    self.lights.set_lamp(self.lamps.nearest(camera, buzz));
+                    self.play.lights.set_lamp(self.lamps.nearest(camera, buzz));
                 }
                 for _ in 0..ticks {
-                    self.lights.tick(buzz);
+                    self.play.lights.tick(buzz);
                 }
             }
-            for ev in self.particles.events.drain(..) {
+            for ev in self.play.particles.events.drain(..) {
                 match ev {
                     ts2::particles::Event::Sound(id, at) => creature_sounds.push((id, at)),
-                    ts2::particles::Event::Light(f) => self.lights.add(f),
+                    ts2::particles::Event::Light(f) => self.play.lights.add(f),
                     ts2::particles::Event::Coin(at) => {
-                        if let Some(pk) = self.pickups.as_mut() {
+                        if let Some(pk) = self.play.pickups.as_mut() {
                             pk.coins = (pk.coins + 1).min(99);
                             if pk.coins == 50
                                 && let Some(a) = self.audio.as_mut()
@@ -2609,7 +2578,7 @@ impl Viewer {
                         player.hurt(ts2::boxes::angle12((b[0] - at[0]) as f32, (b[2] - at[2]) as f32), 3);
                     }
                     ts2::particles::Event::HitCreature { slot, angle } => {
-                        if let Some(cr) = self.creatures.as_mut() {
+                        if let Some(cr) = self.play.creatures.as_mut() {
                             cr.hit(slot, angle, 4);
                         }
                     }
@@ -2628,7 +2597,7 @@ impl Viewer {
             }
             let mut bursts: Vec<[i32; 3]> = Vec::new();
             for _ in 0..ticks {
-                if let Some(pk) = self.pickups.as_mut() {
+                if let Some(pk) = self.play.pickups.as_mut() {
                     // Health, lives and the shield live on Buzz; pickups add to them.
                     pk.health = player.health.max(0);
                     pk.lives = player.lives;
@@ -2658,10 +2627,10 @@ impl Viewer {
                             // 0x410410 (0x32): five sparkles bursting from it.
                             ts2::pickups::Event::Returned(at) => {
                                 for _ in 0..5 {
-                                    let o = ((self.particles.rand() as i32 & 0x3F) - 0x20) * 0x32 * 2;
-                                    let spin = self.particles.rand() as i32 - 0x80;
-                                    if let Some(k) = self.particles.spawn(at.map(|v| v * 32 + o), 0x29, 0xF) {
-                                        self.particles.slots[k].spin = spin;
+                                    let o = ((self.play.particles.rand() as i32 & 0x3F) - 0x20) * 0x32 * 2;
+                                    let spin = self.play.particles.rand() as i32 - 0x80;
+                                    if let Some(k) = self.play.particles.spawn(at.map(|v| v * 32 + o), 0x29, 0xF) {
+                                        self.play.particles.slots[k].spin = spin;
                                     }
                                 }
                             }
@@ -2670,7 +2639,7 @@ impl Viewer {
                                 // while it runs (or without one) touching does nothing.
                                 if kind == ts2::pickups::Kind::Cutscene {
                                     let id = pk.items.get(index).map(|i| i.id);
-                                    if !self.script.as_mut().zip(id).is_some_and(|(l, id)| l.info(id)) {
+                                    if !self.play.script.as_mut().zip(id).is_some_and(|(l, id)| l.info(id)) {
                                         continue;
                                     }
                                 }
@@ -2694,7 +2663,7 @@ impl Viewer {
                                     _ => {}
                                 }
                                 if kind == ts2::pickups::Kind::Other
-                                    && let Some(l) = self.script.as_mut()
+                                    && let Some(l) = self.play.script.as_mut()
                                     && l.item > 0
                                 {
                                     l.item = -l.item;
@@ -2702,8 +2671,8 @@ impl Viewer {
                                 }
                                 if kind == ts2::pickups::Kind::Token {
                                     // 0x4A0F80 case 2: the token sequence (0x830CC4 = 1).
-                                    if self.token_seq == 0 {
-                                        self.token_seq = 1;
+                                    if self.play.tokens.seq == 0 {
+                                        self.play.tokens.seq = 1;
                                     }
                                 }
                             }
@@ -2738,154 +2707,52 @@ impl Viewer {
                 if let Some(a) = self.audio.as_mut() {
                     a.play(0x33, false, OWNER_OBJECT, Vec3::from(at.map(|v| v as f32 / 32.0)) - listener, right_g, fwd_g);
                 }
-                let table = self.pickups.as_ref().map(|p| p.burst.clone()).unwrap_or_default();
+                let table = self.play.pickups.as_ref().map(|p| p.burst.clone()).unwrap_or_default();
                 for v in table {
-                    let spin = self.particles.rand() as i32 - 0x80;
-                    self.particles.create(at, v.map(|c| c >> 2), 0x20, 0, spin, 0x2B);
+                    let spin = self.play.particles.rand() as i32 - 0x80;
+                    self.play.particles.create(at, v.map(|c| c >> 2), 0x20, 0, spin, 0x2B);
                 }
             }
             // The token sequence (0x4A0F80 / 0x49FD40, 0x830CC4).
-            let boss_level = self.pickups.as_ref().is_some_and(|p| p.token_ids.is_empty());
-            if self.script.as_mut().is_some_and(|l| std::mem::take(&mut l.done)) && self.token_seq == 0 {
-                self.token_seq = 1;
+            let boss_level = self.play.pickups.as_ref().is_some_and(|p| p.token_ids.is_empty());
+            let input = ts2::tokens::Input {
+                jump: &mut self.jump_pressed,
+                talk_jump: &mut self.talk_jump,
+                menu_nav: &mut self.menu_nav,
+                camera: world_to_game(self.cam.pos).map(|v| (v * 32.0) as i32),
+                boss_level,
+                front_end: self.front.is_some(),
+            };
+            let out = self.play.tokens.run(ticks, player, &mut self.play.script, &mut self.play.orig_cam, input);
+            if let Some(a) = self.audio.as_mut() {
+                for id in &out.sounds {
+                    a.play_flat(*id);
+                }
             }
-            for _ in 0..ticks {
-                self.exit_tick = matches!(self.token_seq, 3 | 4).then(|| self.exit_tick.map_or(0, |t| t + 1));
-                // 0x4A0F80: in the menu and the victory he turns to face the camera (by a
-                // sixteenth a tick); once he's jumped, the camera keeps looking at him.
-                if let Some(look) = self.script.as_mut().and_then(|l| l.look.as_mut()) {
-                    if matches!(self.token_seq, 3 | 9) {
-                        let cam_yaw = ts2::boxes::angle12((look.at[0] - look.from[0]) as f32, (look.at[2] - look.from[2]) as f32);
-                        let mut d = (cam_yaw - player.facing - 0x800) & 0xFFF;
-                        if d > 0x7FF {
-                            d -= 0x1000;
-                        }
-                        player.facing = (player.facing + d / 16) & 0xFFF;
-                        player.target = player.facing;
-                    } else if self.token_seq == 4 {
-                        let b = player.pos_obj();
-                        look.at = [b[0], b[1] - 0x3000, b[2]];
-                    }
-                }
-                match self.token_seq {
-                    1 => {
-                        // Buzz stops where he is.
-                        player.frozen = true;
-                        player.vel[0] = 0;
-                        player.vel[2] = 0;
-                        self.token_seq = 2;
-                    }
-                    2 => {
-                        if player.on_floor && player.vel[0] == 0 && player.vel[2] == 0 {
-                            // 0x402290(1000): the camera close in front of him.
-                            let b = player.pos_obj();
-                            let c = world_to_game(self.cam.pos).map(|v| (v * 32.0) as i32);
-                            let a = ts2::boxes::angle12((b[0] - c[0]) as f32, (b[2] - c[2]) as f32);
-                            let sin = |x: i32| ((x & 0xFFF) as f32 / 4096.0 * std::f32::consts::TAU).sin() * 16384.0;
-                            let at = [b[0], b[1] - 0x3000, b[2]];
-                            let from = [at[0] + sin(a - 0x800) as i32, at[1], at[2] + sin(a - 0x400) as i32];
-                            if let Some(l) = self.script.as_mut() {
-                                l.look = Some(ts2::script::Look { from, at, ticks: 1000 });
-                            }
-                            self.token_choice = 0;
-                            if boss_level {
-                                self.token_seq = 3;
-                                self.token_timer = 1000;
-                                if let Some(a) = self.audio.as_mut() {
-                                    a.play_flat(0xA9);
-                                }
-                            } else {
-                                self.token_seq = 9;
-                            }
-                        }
-                    }
-                    9 => {
-                        // "keep on playing / exit level": up / down choose, jump picks.
-                        let nav = std::mem::take(&mut self.menu_nav);
-                        if nav != 0 {
-                            let choice = if nav > 0 { 1 } else { 0 };
-                            if choice != self.token_choice {
-                                self.token_choice = choice;
-                                if let Some(a) = self.audio.as_mut() {
-                                    a.play_flat(0x3F);
-                                }
-                            }
-                        }
-                        // The menu holds the camera, so the press arrives as a speech-box press.
-                        if std::mem::take(&mut self.jump_pressed) | std::mem::take(&mut self.talk_jump) {
-                            if let Some(a) = self.audio.as_mut() {
-                                a.play_flat(0x3E);
-                            }
-                            if self.token_choice == 1 {
-                                self.token_seq = 3;
-                                self.token_timer = 1000;
-                                if let Some(a) = self.audio.as_mut() {
-                                    a.play_flat(0xA9);
-                                }
-                            } else {
-                                self.token_seq = 0;
-                                player.frozen = false;
-                                if let Some(l) = self.script.as_mut() {
-                                    l.look = None;
-                                }
-                                self.jump_blocked = true;
-                                self.orig_cam = Some(ts2::camera::Camera::new(player));
-                            }
-                        }
-                    }
-                    3 => {
-                        // The victory: he turns to the camera, then jumps for joy.
-                        self.token_timer -= 1;
-                        // Deviation (owner's request): wings out and away (drawn by
-                        // `exit_pose`), not the exe's jump.
-                        if self.exit_tick.unwrap_or(0) >= ts2::exit_pose::LAUNCH {
-                            player.fly_off();
-                            if let Some(a) = self.audio.as_mut() {
-                                a.play_flat(0x33);
-                            }
-                            self.token_seq = 4;
-                            self.token_timer = 0x44;
-                        }
-                    }
-                    4 => {
-                        player.fly_off();
-                        self.token_timer -= 1;
-                        if self.token_timer < 0 && self.front.is_some() {
-                            // The level is over (0x52B7DC): the front end takes it from here.
-                            self.token_seq = 0;
-                            self.level_ended = true;
-                        } else if self.token_timer < 0 {
-                            println!("level complete (the original leaves the level here; started on one level, play carries on)");
-                            self.token_seq = 0;
-                            player.frozen = false;
-                            if let Some(l) = self.script.as_mut() {
-                                l.look = None;
-                            }
-                            self.orig_cam = Some(ts2::camera::Camera::new(player));
-                        }
-                    }
-                    _ => {}
-                }
+            self.level_ended |= out.level_ended;
+            self.jump_blocked |= out.block_jump;
+            if out.completed {
+                println!("level complete (the original leaves the level here; started on one level, play carries on)");
             }
             // The scripts have run: a scene's camera as they left it this tick.
-            if let Some(c) = scene_camera(self.script.as_deref()) {
+            if let Some(c) = scene_camera(self.play.script.as_deref()) {
                 self.cam = c;
             }
             // Draw between the last two ticks: the follow and scene cameras only (the free
             // camera, first person and the mouse-orbited camera move per frame already).
             let blend = player.first_person == 0
-                && (self.use_orig_cam || scene_camera(self.script.as_deref()).is_some());
+                && (self.use_orig_cam || scene_camera(self.play.script.as_deref()).is_some());
             self.interp.alpha = player.tick_fraction();
             // First person drawn between the last two ticks too: the eye follows his body's
             // drawn position (one step a tick judders while moving, against the level and the
             // creatures, which are drawn between ticks), and Buzz's helmet and arms sit there.
             self.interp.fp_eye = None;
-            if player.first_person != 0 && scene_camera(self.script.as_deref()).is_none() {
+            if player.first_person != 0 && scene_camera(self.play.script.as_deref()).is_none() {
                 let b = self.interp.buzz(player.pos);
                 let e = [b.x, b.y - ts2::look::EYE as f32 / 32.0, b.z];
                 self.cam.pos = game_to_world(e);
                 for id in ts2::look::MODEL {
-                    if let Some(s) = self.specials.objects.get_mut(&(id as u16)) {
+                    if let Some(s) = self.play.specials.objects.get_mut(&(id as u16)) {
                         s.pos = e;
                     }
                     self.interp.specials_prev.insert(id as u16, e);
@@ -2930,6 +2797,7 @@ impl Viewer {
             let speed = if self.held(Key::ShiftLeft) { 40.0 } else { 8.0 };
             self.cam.pos += v.normalize_or_zero() * speed * dt;
         }
+        self.write_trace();
         self.apply_view(dt);
 
         self.anim_time += dt * ANIM_FPS * self.speed;
@@ -2942,11 +2810,11 @@ impl Viewer {
             self.creature_pos.map(|p| (self.creature_idx, p, 0.0, self.creature_anim[self.creature_idx])).into_iter().collect();
         let mut batches = Vec::new();
         // The hardware lights on flagged parts (0x4CE6C0) in play; models elsewhere stay baked.
-        scene::set_model_light(self.player.is_some().then(|| scene::ModelLight::new(self.lights.direction, self.lights.colour)));
+        scene::set_model_light(self.play.player.is_some().then(|| scene::ModelLight::new(self.play.lights.direction, self.play.lights.colour)));
         // Animated textures (0x49B260; option 0x508D70 bit 2). A shield in use flickers too (0x4A5170).
         {
-            let mut blits = self.script.as_mut().map_or_else(Vec::new, |l| std::mem::take(&mut l.tex_blits));
-            if let (Some(p), Some(l)) = (self.player.as_ref(), self.script.as_ref())
+            let mut blits = self.play.script.as_mut().map_or_else(Vec::new, |l| std::mem::take(&mut l.tex_blits));
+            if let (Some(p), Some(l)) = (self.play.player.as_ref(), self.play.script.as_ref())
                 && p.shield > 0
             {
                 let c = l.clock as i32;
@@ -2962,7 +2830,7 @@ impl Viewer {
             }
         }
         if self.show_spawns {
-            match (&self.creatures, self.player.is_some()) {
+            match (&self.play.creatures, self.play.player.is_some()) {
                 // Play mode: the creatures as their scripts move and animate them.
                 (Some(cr), true) => {
                     let cam = Vec3::from(world_to_game(self.cam.pos));
@@ -3010,7 +2878,7 @@ impl Viewer {
                 _ => placed.extend(self.spawns.iter().map(|&(ci, p)| (ci, p, 0.0, self.creature_anim[ci]))),
             }
         }
-        if let (Some(p), Some(ci)) = (self.player.as_ref().filter(|p| p.first_person < 3 || p.first_person == 5), self.player_creature) {
+        if let (Some(p), Some(ci)) = (self.play.player.as_ref().filter(|p| p.first_person < 3 || p.first_person == 5), self.player_creature) {
             let yaw = self.interp.facing(p.facing) + self.player_yaw_offset;
             match (self.anim_preview, p.anim.as_ref().and_then(|a| a.pose())) {
                 // Real move table: base layer + overlay at the frame its frame list gives.
@@ -3081,7 +2949,7 @@ impl Viewer {
                         }
                         // Deviation (mod): Buzz's pose retargeted onto the substitute creature.
                         Some(pa) => {
-                            let exit = self.exit_tick.and_then(|t| ts2::exit_pose::matrices(&self.anims[ci], c.nodes.len(), t as f32));
+                            let exit = self.play.tokens.exit_tick.and_then(|t| ts2::exit_pose::matrices(&self.anims[ci], c.nodes.len(), t as f32));
                             let buzz_pose = self.interp.player_pose(exit.unwrap_or_else(|| scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay))));
                             let matrices = pa.retarget.matrices(&buzz_pose);
                             let origin = self.interp.buzz(p.pos).to_array();
@@ -3120,7 +2988,7 @@ impl Viewer {
                         }
                         None => {
                             // Deviation (owner's request): the exit's stance and flight.
-                            let exit = self.exit_tick.and_then(|t| ts2::exit_pose::matrices(&self.anims[ci], c.nodes.len(), t as f32));
+                            let exit = self.play.tokens.exit_tick.and_then(|t| ts2::exit_pose::matrices(&self.anims[ci], c.nodes.len(), t as f32));
                             let matrices = self.interp.player_pose(exit.unwrap_or_else(|| scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay))));
                             scene::merge(&mut batches, scene::creature_batches_matrices(&self.ngn, c, self.interp.buzz(p.pos).to_array(), yaw, 1.0, &matrices));
                         }
@@ -3130,7 +2998,7 @@ impl Viewer {
             }
         }
         // Deviation (mod): first person with a weapon: the arm and the gun in view.
-        if let (Some(p), Some(pa)) = (self.player.as_ref().filter(|p| p.first_person == 4), self.play_as.as_ref())
+        if let (Some(p), Some(pa)) = (self.play.player.as_ref().filter(|p| p.first_person == 4), self.play_as.as_ref())
             && let Some(w) = &pa.weapon
         {
             let eye = self.interp.fp_eye.unwrap_or_else(|| ts2::look::FirstPerson::eye(p).map(|v| v as f32 / 32.0));
@@ -3158,14 +3026,14 @@ impl Viewer {
             let t = anim.map_or(0.0, |a| self.anim_time % (a.frame_count.max(2) - 1) as f32);
             scene::merge(&mut batches, scene::creature_batches(&self.ngn, c, pos, yaw, anim.map(|a| (a, t))));
         }
-        if let Some(pk) = &self.pickups {
+        if let Some(pk) = &self.play.pickups {
             let to_game = |v: Vec3| [v.x, -v.y, -v.z];
             let f = self.cam.forward();
             let r = f.cross(Vec3::Y).normalize_or_zero();
             let u = r.cross(f).normalize_or_zero();
             scene::merge(&mut batches, pk.sprite_batches(&self.ngn, world_to_game(self.cam.pos), to_game(r), to_game(u)));
             scene::merge(&mut batches, pk.hook_batches(&self.ngn, &self.look.hooks, world_to_game(self.cam.pos), to_game(r), to_game(u)));
-            pk.apply(&mut self.specials);
+            pk.apply(&mut self.play.specials);
             if pk.summary() != self.hud {
                 self.hud = pk.summary();
                 if let Some(w) = &gfx.window { w.set_title(&format!("Toy Story 2 (Rust) - viewer   {}", self.hud)); }
@@ -3182,20 +3050,20 @@ impl Viewer {
             };
             // Floor shadows (0x445720): Buzz (0x436220, 0x4857E0), then the creatures and
             // particles; only in play.
-            if let (Some(p), Some((tex, size))) = (self.player.as_ref(), texture(0x1F)) {
+            if let (Some(p), Some((tex, size))) = (self.play.player.as_ref(), texture(0x1F)) {
                 let mut list = Vec::new();
                 // Under his body as drawn (between ticks, smoothed), not where the last tick left him.
                 let d = self.interp.buzz(p.pos);
-                if let Some((y, _, _, n)) = self.world.floor_below_full(d.x, d.z, d.y - 16.0) {
+                if let Some((y, _, _, n)) = self.play.world.floor_below_full(d.x, d.z, d.y - 16.0) {
                     let n = n.to_array().map(|v| (v * 16384.0) as i32);
                     let at = [(d.x * 32.0) as i32, (d.y * 32.0) as i32, (d.z * 32.0) as i32];
                     ts2::shadows::on_floor(&mut list, [at[0], (y * 32.0) as i32, at[2]], 100, at[1], n);
                 }
-                if let Some(cr) = self.creatures.as_ref() {
-                    cr.shadows(&self.world, &mut list);
+                if let Some(cr) = self.play.creatures.as_ref() {
+                    cr.shadows(&self.play.world, &mut list);
                 }
-                self.particles.shadows(&mut list);
-                if let Some(l) = self.script.as_ref() {
+                self.play.particles.shadows(&mut list);
+                if let Some(l) = self.play.script.as_ref() {
                     for s in &l.shadows {
                         if list.len() < ts2::shadows::LIMIT {
                             list.push(*s);
@@ -3213,7 +3081,7 @@ impl Viewer {
             }
             scene::merge(
                 &mut batches,
-                self.particles
+                self.play.particles
                     .batches(&self.hud_sprites, &texture, g(r), g(u)),
             );
             // Only on a level that rains (a level change keeps the old drops otherwise).
@@ -3221,7 +3089,7 @@ impl Viewer {
                 .rain
                 .as_ref()
                 .filter(|_| !gfx.isolate)
-                .filter(|r| self.script.as_ref().and_then(|l| l.rain) == Some(r.sprite))
+                .filter(|r| self.play.script.as_ref().and_then(|l| l.rain) == Some(r.sprite))
             {
                 scene::merge(
                     &mut batches,
@@ -3231,7 +3099,7 @@ impl Viewer {
         }
         // Laser beams.
         if !gfx.isolate {
-            scene::merge(&mut batches, self.lasers.beams_batches(Vec3::from(world_to_game(self.cam.pos)), self.beam_sprite));
+            scene::merge(&mut batches, self.play.lasers.beams_batches(Vec3::from(world_to_game(self.cam.pos)), self.beam_sprite));
         }
         // (A scene file's extra pickups aren't gated by room: their room is their original's.)
         // Special objects at their current transforms, drawn with their own layer as 0x4CDDD0
@@ -3239,10 +3107,10 @@ impl Viewer {
         // Their billboards join that layer's.
         let mut special_bb = [Vec::new(), Vec::new()];
         let (mut special_near, mut special_far) = (Vec::new(), Vec::new());
-        let rooms = update_rooms(&mut self.cull, &self.world, &self.cam, gfx.config.width as f32 / gfx.config.height as f32);
+        let rooms = update_rooms(&mut self.cull, &self.play.world, &self.cam, gfx.config.width as f32 / gfx.config.height as f32);
         gfx.rooms = rooms;
         let eye = Vec3::from(world_to_game(self.cam.pos));
-        for (&id, s) in &self.specials.objects {
+        for (&id, s) in &self.play.specials.objects {
             if gfx.isolate && self.isolate != Some(id as i32) {
                 continue;
             }
@@ -3264,24 +3132,24 @@ impl Viewer {
         }
         gfx.creature = upload(&gfx.device, &batches, gfx.texture_bgs.len() - 1);
         // The HUD, in play mode.
-        let hud = match &self.player {
+        let hud = match &self.play.player {
             Some(p) => {
                 let status = ts2::hud::Status {
                     lives: p.lives,
                     health: p.health,
-                    coins: self.pickups.as_ref().map_or(0, |pk| pk.coins),
+                    coins: self.play.pickups.as_ref().map_or(0, |pk| pk.coins),
                     spin_charge: p.charge,
                     laser: p.laser,
                     laser_charge: p.laser_charge,
                     power: p.power,
                     discs: p.disc_ammo,
                     hooks: p.hook_ammo,
-                    sheep: self.creatures.as_ref().map_or(0, |c| c.sheep),
-                    race: self.script.as_ref().map_or(0, |l| l.race),
-                    laps: self.script.as_ref().map_or(0, |l| l.laps),
-                    boss: self.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| self.creatures.as_ref().map_or(0, |c| c.boss.bar)),
-                    boss_on: self.script.as_ref().is_some_and(|l| l.boss_hud),
-                    collected: challenge_count(self.script.as_deref(), self.pickups.as_ref()),
+                    sheep: self.play.creatures.as_ref().map_or(0, |c| c.sheep),
+                    race: self.play.script.as_ref().map_or(0, |l| l.race),
+                    laps: self.play.script.as_ref().map_or(0, |l| l.laps),
+                    boss: self.play.script.as_ref().and_then(|l| l.boss_bar).unwrap_or_else(|| self.play.creatures.as_ref().map_or(0, |c| c.boss.bar)),
+                    boss_on: self.play.script.as_ref().is_some_and(|l| l.boss_hud),
+                    collected: challenge_count(self.play.script.as_deref(), self.play.pickups.as_ref()),
                 };
                 let ngn = &self.ngn;
                 let texture = |slot: i16| {
@@ -3294,19 +3162,19 @@ impl Viewer {
                 for (k, line) in self.course.iter().flat_map(|c| c.text()).enumerate() {
                     ts2::pause::text(&mut q, &self.hud_sprites, 0x10 + 12 * k as i32, &line, [0x80, 0x80, 0]);
                 }
-                if let Some(c) = self.script.as_ref().and_then(|l| l.cutscene.as_ref()) {
+                if let Some(c) = self.play.script.as_ref().and_then(|l| l.cutscene.as_ref()) {
                     q.extend(c.dialog.quads());
                 }
                 self.hud_frames = self.hud_frames.wrapping_add(1);
                 let mut flare_batches = Vec::new();
-                if self.lens_flare && self.player.is_some() {
+                if self.lens_flare && self.play.player.is_some() {
                     // 0x44F200: the lamps, then the particles; at most 8 pass, tested from the
                     // camera nine tenths of the way there (objects flagged 0x200 don't block it).
                     let cam_game = Vec3::from(world_to_game(self.cam.pos));
                     let mut flares = Vec::new();
                     self.lamps.lit(cam_game.to_array().map(|v| (v * 32.0) as i32), &mut flares);
-                    self.particles.flares(&mut flares);
-                    if let Some(cr) = self.creatures.as_ref() {
+                    self.play.particles.flares(&mut flares);
+                    if let Some(cr) = self.play.creatures.as_ref() {
                         flares.extend_from_slice(&cr.flares);
                     }
                     let aspect = gfx.config.width as f32 / gfx.config.height as f32;
@@ -3318,7 +3186,7 @@ impl Viewer {
                             break;
                         }
                         let at = Vec3::from(f.pos.map(|v| v as f32 / 32.0));
-                        if self.world.camera_sweep(cam_game, (at - cam_game) * 0.9, 0.0).is_some() {
+                        if self.play.world.camera_sweep(cam_game, (at - cam_game) * 0.9, 0.0).is_some() {
                             continue;
                         }
                         let clip = m * game_to_world(at.to_array()).extend(1.0);
@@ -3337,7 +3205,7 @@ impl Viewer {
                         b.blend = scene::Blend::Additive;
                     }
                 }
-                if self.token_seq == 9 {
+                if self.play.tokens.seq == 9 {
                     // 0x49FD40's token menu: the box, the title, the two choices (the chosen one
                     // pulsing) and the hint.
                     let pulse = {
@@ -3347,7 +3215,7 @@ impl Viewer {
                     ts2::dialog::boxed(&mut q, 0x4D, 0x5B, 0x166000, 0x2D000, [0, 0, 0x80]);
                     let centred = |q: &mut Vec<ts2::hud::Quad>, y: i32, t: &str, c: [u8; 3]| ts2::dialog::text(q, (320 - 8 * t.len() as i32) / 2, y, t.as_bytes(), c);
                     centred(&mut q, 0x5E, "you have collected a token!", [0x80, 0x80, 0]);
-                    let (keep, exit) = if self.token_choice == 0 { ([pulse; 3], [0x80; 3]) } else { ([0x80; 3], [pulse; 3]) };
+                    let (keep, exit) = if self.play.tokens.choice == 0 { ([pulse; 3], [0x80; 3]) } else { ([0x80; 3], [pulse; 3]) };
                     centred(&mut q, 0x6A, "keep on playing", keep);
                     centred(&mut q, 0x72, "exit level", exit);
                     centred(&mut q, 0x7C, "jump to select", [0x80; 3]);
@@ -3368,7 +3236,7 @@ impl Viewer {
         // 0x44DD80: colours over 0x80 (the lightning) also lay a white wash over the screen,
         // v = c × 2 − 0x100 at alpha 0xFF − v, added to the picture.
         let mut hud = if self.hide_hud { Vec::new() } else { hud };
-        if let Some(c) = self.script.as_ref().and_then(|l| l.ambient).filter(|&c| c > 0x80) {
+        if let Some(c) = self.play.script.as_ref().and_then(|l| l.ambient).filter(|&c| c > 0x80) {
             hud.insert(0, ts2::flares::white_wash(c));
         }
         gfx.hud = upload(&gfx.device, &hud, gfx.texture_bgs.len() - 1);
@@ -3402,9 +3270,9 @@ impl Viewer {
     /// F: put Buzz at the level's original start (or, with Shift or no start known, onto the
     /// floor below the camera). F again returns to the free camera.
     fn toggle_play(&mut self) {
-        if self.player.is_some() {
+        if self.play.player.is_some() {
             self.stop_recording("play stopped");
-            self.player = None;
+            self.play.player = None;
             println!("free camera");
             return;
         }
@@ -3417,24 +3285,24 @@ impl Viewer {
             _ => (Vec3::from(world_to_game(self.cam.pos + self.cam.forward() * 3.0)), 0),
         };
         let feet = match self.start {
-            Some(_) if !self.held(Key::ShiftLeft) => self.placed.map_or_else(|| self.world.start_floor(g), |p| p.feet(&self.world)),
-            _ => self.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z)),
+            Some(_) if !self.held(Key::ShiftLeft) => self.placed.map_or_else(|| self.play.world.start_floor(g), |p| p.feet(&self.play.world)),
+            _ => self.play.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z)),
         };
         let mut player = game::Player::new(feet);
         player.set_facing(yaw);
         player.anim = self.buzz.clone();
-        if let Some(r) = &self.random_table {
+        if let Some(r) = &self.play.random_table {
             player.set_random_table(r.clone());
         }
-        player.set_poles(self.poles.clone());
-        player.set_ledges(self.ledges.0.clone(), self.ledges.1.clone());
-        self.orig_cam = Some(ts2::camera::Camera::new(&player));
+        player.set_poles(self.play.poles.clone());
+        player.set_ledges(self.play.ledges.0.clone(), self.play.ledges.1.clone());
+        self.play.orig_cam = Some(ts2::camera::Camera::new(&player));
         self.hud_state.level_start();
-        self.hud_last = [player.lives, player.health, self.pickups.as_ref().map_or(0, |p| p.coins)];
-        self.player = Some(player);
+        self.hud_last = [player.lives, player.health, self.play.pickups.as_ref().map_or(0, |p| p.coins)];
+        self.play.player = Some(player);
         self.creature_idx = ci;
         self.anim_preview = None;
-        self.ticks_run = 0;
+        self.play.ticks_run = 0;
         // Whatever the controller is holding has to be pressed again: a recording starts clean.
         self.pad.drop_held();
         self.pad_logged = gamepad::State::default();
@@ -3468,7 +3336,7 @@ impl Viewer {
             return false;
         }
         // Start: Escape, or F2 as in the original's default keys (0x49C420).
-        if self.player.is_some() && matches!(code, Key::Escape | Key::F2) {
+        if self.play.player.is_some() && matches!(code, Key::Escape | Key::F2) {
             self.pause_pressed = true;
             return false;
         }
@@ -3490,25 +3358,25 @@ impl Viewer {
             Key::Escape => return true,
             Key::KeyP => self.place_creature(),
             Key::KeyF => self.toggle_play(),
-            Key::Space if self.player.is_some() => self.jump_pressed = true,
+            Key::Space if self.play.player.is_some() => self.jump_pressed = true,
             // Circle (stomp). The original's keyboard default is F, which toggles play mode here.
-            Key::KeyE if self.player.is_some() => self.stomp_pressed = true,
-            Key::KeyQ if self.player.is_some() => self.look_pressed = true,
-            Key::KeyB if self.player.is_some() => self.board_pressed = true,
+            Key::KeyE if self.play.player.is_some() => self.stomp_pressed = true,
+            Key::KeyQ if self.play.player.is_some() => self.look_pressed = true,
+            Key::KeyB if self.play.player.is_some() => self.board_pressed = true,
             // The fire row's key (the mouse button does the same).
-            Key::ControlLeft if self.player.is_some() => {
+            Key::ControlLeft if self.play.player.is_some() => {
                 self.fire_held = true;
                 self.fire_pressed = true;
             }
-            Key::KeyX if self.player.is_some() => self.r1_pressed = true,
+            Key::KeyX if self.play.player.is_some() => self.r1_pressed = true,
             // Menu navigation (the token menu).
-            Key::KeyW if self.player.is_some() => self.menu_nav = -1,
-            Key::KeyS if self.player.is_some() => self.menu_nav = 1,
-            Key::Digit0 if self.player.is_some() => {
+            Key::KeyW if self.play.player.is_some() => self.menu_nav = -1,
+            Key::KeyS if self.play.player.is_some() => self.menu_nav = 1,
+            Key::Digit0 if self.play.player.is_some() => {
                 self.anim_preview = None;
                 println!("Buzz animations from the original move table");
             }
-            Key::KeyR if self.player.is_some() => {
+            Key::KeyR if self.play.player.is_some() => {
                 self.player_yaw_offset = (self.player_yaw_offset + std::f32::consts::FRAC_PI_2) % std::f32::consts::TAU;
                 println!("player model turned to {:.0} degrees", self.player_yaw_offset.to_degrees());
             }
@@ -3542,7 +3410,7 @@ impl Viewer {
                 let step = if code == Key::BracketRight { 1 } else { n_anims - 1 };
                 self.anim_idx = (self.anim_idx + step) % n_anims;
                 self.anim_time = 0.0;
-                if self.player.is_some() {
+                if self.play.player.is_some() {
                     self.anim_preview = Some(self.anim_idx);
                 }
                 self.status();
@@ -3673,8 +3541,8 @@ impl Viewer {
     fn print_view(&self) {
         let c = self.cam;
         let mut line = format!("fix:{:.3},{:.3},{:.3},{:.4},{:.4}", c.pos.x, c.pos.y, c.pos.z, c.yaw, c.pitch);
-        if let Some(p) = self.player.as_ref() {
-            line += &format!("  tp:{:.0},{:.0},{:.0},{}  tick {}", p.pos.x, p.pos.y, p.pos.z, p.facing, self.ticks_run);
+        if let Some(p) = self.play.player.as_ref() {
+            line += &format!("  tp:{:.0},{:.0},{:.0},{}  tick {}", p.pos.x, p.pos.y, p.pos.z, p.facing, self.play.ticks_run);
         }
         println!("{line}");
         use std::io::Write;
@@ -3685,8 +3553,8 @@ impl Viewer {
 
     /// One input the game is about to get, into the recording.
     fn record(&mut self, ev: capture::Ev) {
-        let tick = self.ticks_run;
-        if self.player.is_some()
+        let tick = self.play.ticks_run;
+        if self.play.player.is_some()
             && let Some(r) = self.recorder.as_mut().filter(|r| r.on)
         {
             r.log.push(tick, ev);
@@ -3694,7 +3562,7 @@ impl Viewer {
     }
 
     fn stop_recording(&mut self, why: &str) {
-        let ticks = self.ticks_run;
+        let ticks = self.play.ticks_run;
         let Some(r) = self.recorder.as_mut().filter(|r| r.on) else { return };
         r.on = false;
         r.done = true;
@@ -3702,17 +3570,56 @@ impl Viewer {
             Ok(()) => println!("input recording stopped ({why}): {ticks} ticks ({:.1} s) written to {}", ticks as f32 / game::TICKS, r.path),
             Err(e) => eprintln!("input recording: can't write {}: {e}", r.path),
         }
-        if let Some(p) = self.player.as_ref() {
+        if let Some(p) = self.play.player.as_ref() {
             println!("buzz at {:.1?} facing {}", p.pos, p.facing);
         }
     }
 
     /// Starts playing back a recording: Buzz put at the level's start, the camera mode it was
     /// made with.
+    /// `trace:`: the game's state (Buzz, the camera, pickups, the token sequence, creatures and
+    /// special objects), exact to the bit, after an update: a line with the tick, Buzz's
+    /// position and a hash of the whole state, or (`TS2_TRACE=full`) the whole state.
+    fn write_trace(&mut self) {
+        use std::fmt::Write as _;
+        use std::hash::{Hash, Hasher};
+        use std::io::Write as _;
+        let Some(mut file) = self.trace.take() else { return };
+        let mut out = String::new();
+        let _ = write!(out, "cam {:?} {:?} {:?} seq {} {} {}", self.cam.pos, self.cam.yaw, self.cam.pitch, self.play.tokens.seq, self.play.tokens.choice, self.play.tokens.timer);
+        if let Some(p) = &self.play.player {
+            let _ = write!(out, "\n  buzz {p:?}");
+        }
+        if let Some(c) = &self.play.orig_cam {
+            let _ = write!(out, "\n  follow {:?} {:?}", c.position(), c.forward());
+        }
+        if let Some(pk) = &self.play.pickups {
+            let _ = write!(out, "\n  pickups {} {} {} {} {} {} {} {}", pk.coins, pk.health, pk.lives, pk.tokens, pk.collectables, pk.shield, pk.ammo_a, pk.ammo_b);
+        }
+        if let Some(cr) = &self.play.creatures {
+            for (i, c) in cr.slots.iter().enumerate() {
+                let _ = write!(out, "\n  creature {i} {c:?}");
+            }
+        }
+        let mut ids: Vec<&u16> = self.play.specials.objects.keys().collect();
+        ids.sort();
+        for id in ids {
+            let _ = write!(out, "\n  special {id} {:?}", self.play.specials.objects[id]);
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        out.hash(&mut h);
+        let buzz = self.play.player.as_ref().map(|p| p.pos);
+        let _ = writeln!(file, "tick {} buzz {buzz:?} state {:016x}", self.play.ticks_run, h.finish());
+        if std::env::var("TS2_TRACE").is_ok_and(|v| v == "full") {
+            let _ = writeln!(file, "  {out}");
+        }
+        self.trace = Some(file);
+    }
+
     fn start_replay(&mut self, path: &str) -> Result<(), String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let (log, ticks) = capture::InputLog::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-        if self.player.is_some() {
+        if self.play.player.is_some() {
             return Err("replay: Buzz is already in the level (put `replay:` before `play`)".into());
         }
         let mods: Vec<String> = log.header.iter().filter(|(k, _)| k == "mod").map(|(_, v)| v.clone()).collect();
@@ -3733,7 +3640,7 @@ impl Viewer {
     /// replay ends with every key let go.
     fn feed_replay(&mut self) {
         let Some((log, mut next, end)) = self.replay.take() else { return };
-        while let Some(&(t, ev)) = log.events.get(next).filter(|(t, _)| *t <= self.ticks_run && *t < end) {
+        while let Some(&(t, ev)) = log.events.get(next).filter(|(t, _)| *t <= self.play.ticks_run && *t < end) {
             let _ = t;
             next += 1;
             match ev {
@@ -3748,7 +3655,7 @@ impl Viewer {
                     }
                 }
                 capture::Ev::Lmb(b) => {
-                    self.fire_held = b && self.player.is_some();
+                    self.fire_held = b && self.play.player.is_some();
                     self.fire_pressed |= self.fire_held;
                 }
                 capture::Ev::Rmb(b) => self.looking = b,
@@ -3756,13 +3663,13 @@ impl Viewer {
                 capture::Ev::Move(dx, dy) => self.device_event_inner(DeviceEvent::MouseMotion { delta: (dx, dy) }),
             }
         }
-        if self.ticks_run >= end {
+        if self.play.ticks_run >= end {
             self.keys.clear();
             self.fire_held = false;
             self.looking = false;
             self.set_pad(gamepad::State::default());
             println!("replay finished at tick {end}");
-            if let Some(p) = self.player.as_ref() {
+            if let Some(p) = self.play.player.as_ref() {
                 println!("buzz at {:.1?} facing {}", p.pos, p.facing);
             }
             return;
@@ -3789,7 +3696,7 @@ impl Viewer {
             p.pos += v.normalize_or_zero() * speed * dt;
         }
         let Some(view) = self.view.as_ref() else { return };
-        let buzz = self.player.as_ref().map(|p| game_to_world(self.interp.buzz(p.pos).to_array()));
+        let buzz = self.play.player.as_ref().map(|p| game_to_world(self.interp.buzz(p.pos).to_array()));
         if let Some(p) = view.pose(self.view_frame, buzz) {
             self.game_cam = Some(self.cam);
             self.cam = Camera { pos: p.pos, yaw: p.yaw, pitch: p.pitch };
@@ -3855,7 +3762,7 @@ impl Viewer {
                         return;
                     }
                     // In a level the keys go through the player's bindings (0x49C420).
-                    let code = if self.player.is_some() && self.pause.is_none() { self.controls.translate(raw) } else { Some(raw) };
+                    let code = if self.play.player.is_some() && self.pause.is_none() { self.controls.translate(raw) } else { Some(raw) };
                     let Some(code) = code else { return };
                     if event.state == ElementState::Pressed {
                         if !event.repeat {
@@ -3881,7 +3788,7 @@ impl Viewer {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.record(capture::Ev::Lmb(state == ElementState::Pressed));
-                self.fire_held = state == ElementState::Pressed && self.player.is_some();
+                self.fire_held = state == ElementState::Pressed && self.play.player.is_some();
                 if self.fire_held {
                     self.fire_pressed = true;
                 }
@@ -3925,7 +3832,7 @@ impl Viewer {
     /// round with the mouse can't click outside it (or on the close button). Mouse looking
     /// uses raw device motion, which still arrives while the cursor is held.
     fn sync_cursor(&mut self) {
-        let want = self.focused && self.player.is_some() && self.movie.is_none();
+        let want = self.focused && self.play.player.is_some() && self.movie.is_none();
         if want == self.cursor_held {
             return;
         }
@@ -3963,7 +3870,7 @@ impl Viewer {
         g.sky = self.backdrop.map_or_else(Vec::new, |b| upload(&g.device, &sky_batch(&b, proj * self.cam.view(), self.cam.forward(), self.backdrop_image.as_ref().map(|_| self.ngn.textures.len()), aspect), g.texture_bgs.len() - 1));
         let u = Uniforms {
             view_proj: (proj * self.cam.view()).to_cols_array_2d(),
-            params: [self.color_mode as f32, if self.alpha_test { 1.0 } else { 0.0 }, WORLD_SCALE, self.script.as_ref().and_then(|l| l.ambient).map_or(1.0, |a| a as f32 / 128.0)],
+            params: [self.color_mode as f32, if self.alpha_test { 1.0 } else { 0.0 }, WORLD_SCALE, self.play.script.as_ref().and_then(|l| l.ambient).map_or(1.0, |a| a as f32 / 128.0)],
             range: [0.0, DETAIL[self.detail.clamp(0, 2) as usize].0, 0.0, 1.0 + self.gamma as f32 * 0.25],
         };
         g.render(&u);
@@ -4005,9 +3912,9 @@ impl Viewer {
                 ShotStep::Speed(s) => speed = s.max(0.0),
                 ShotStep::Hud(on) => self.hide_hud = !on,
                 ShotStep::FastForward(n) => {
-                    let end = self.ticks_run + *n as u64;
+                    let end = self.play.ticks_run + *n as u64;
                     let mut guard = *n as u64 * 2 + 2;
-                    while self.ticks_run < end && guard > 0 {
+                    while self.play.ticks_run < end && guard > 0 {
                         self.feed_replay();
                         self.update(1.0 / game::TICKS);
                         guard -= 1;
@@ -4016,6 +3923,30 @@ impl Viewer {
                 ShotStep::Replay(f) => {
                     if let Err(e) = self.start_replay(f) {
                         eprintln!("{e}");
+                    }
+                }
+                ShotStep::Demo(n) => {
+                    // The files' case varies (path01.bin, PATH02.BIN).
+                    let pad = self.game_dir.as_ref().map(|g| g.join("data").join("PAD"));
+                    let file = pad.and_then(|d| fs::read_dir(&d).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&format!("PATH{n:02}.BIN")))));
+                    match file.and_then(|p| fs::read(p).ok()) {
+                        Some(b) => {
+                            if self.play.player.is_none() {
+                                self.toggle_play();
+                            }
+                            let words = b.chunks_exact(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect();
+                            self.demo = Some(Demo { words, at: -2, hold: 0, pad: 0, acc: 0.0, stop: false });
+                        }
+                        None => eprintln!("demo:{n}: no PATH{n:02}.BIN in the game's data\\PAD"),
+                    }
+                }
+                ShotStep::Trace(f) => match fs::File::create(f) {
+                    Ok(file) => self.trace = Some(std::io::BufWriter::new(file)),
+                    Err(e) => eprintln!("trace:{f}: {e}"),
+                },
+                ShotStep::Won => {
+                    if let Some(l) = self.play.script.as_mut() {
+                        l.done = true;
                     }
                 }
                 ShotStep::View(v) => {
@@ -4054,12 +3985,12 @@ impl Viewer {
                 }
                 ShotStep::Fire(down) => {
                     self.record(capture::Ev::Lmb(*down));
-                    self.fire_held = *down && self.player.is_some();
+                    self.fire_held = *down && self.play.player.is_some();
                     self.fire_pressed |= self.fire_held;
                 }
                 ShotStep::Play => self.toggle_play(),
                 ShotStep::Teleport(at, facing) => {
-                    if let Some(p) = self.player.as_mut() {
+                    if let Some(p) = self.play.player.as_mut() {
                         p.pos = Vec3::from(*at);
                         p.vel = [0; 3];
                         if let Some(f) = facing {
@@ -4070,12 +4001,12 @@ impl Viewer {
                 }
                 ShotStep::Movie(n) => self.movies.push_back(*n),
                 ShotStep::Victory => {
-                    if let Some(p) = self.player.as_mut() {
+                    if let Some(p) = self.play.player.as_mut() {
                         p.frozen = true;
                         p.vel = [0; 3];
-                        self.token_seq = 3;
-                        self.token_timer = 1000;
-                        self.exit_tick = None;
+                        self.play.tokens.seq = 3;
+                        self.play.tokens.timer = 1000;
+                        self.play.tokens.exit_tick = None;
                         if let Some(a) = self.audio.as_mut() {
                             a.play_flat(0xA9);
                         }
@@ -4098,12 +4029,12 @@ impl Viewer {
                         _ => self.cam,
                     };
                     let at = world_to_game(cam.pos + cam.forward() * *d).map(|v| v.round() as i32);
-                    if let Some(pk) = self.pickups.as_mut()
+                    if let Some(pk) = self.play.pickups.as_mut()
                         && let Some(k) = (0..pk.token_ids.len()).find(|&k| pk.tokens & (1 << k) == 0)
                     {
                         let id = pk.token_ids[k] as i32;
                         pk.move_token(k, at);
-                        self.specials.set_pos(id, at);
+                        self.play.specials.set_pos(id, at);
                         pk.reveal_token_animated(k);
                         self.isolate = Some(id);
                         println!("token {k} (special {id}) appearing at {at:?}");
@@ -4111,7 +4042,7 @@ impl Viewer {
                 }
                 // Feet as they are stepping out of oil (0x53C60C = 180 ticks of kind 3).
                 ShotStep::Oily => {
-                    if let Some(p) = self.player.as_mut() {
+                    if let Some(p) = self.play.player.as_mut() {
                         p.footprints = 0xB4 << 16 | 3;
                     }
                 }
@@ -4119,8 +4050,8 @@ impl Viewer {
                     if let Some(f) = self.front.as_ref() {
                         println!("screen {:?}{}", f.state.screen, if self.pause.is_some() { ", paused" } else { "" });
                     }
-                    if let Some(p) = self.player.as_ref() {
-                        println!("buzz at {:.1?} facing {} health {} on floor {} surface {:?} prints {:x} flat particles {}", p.pos, p.facing, p.health, p.on_floor, p.surface, p.footprints, self.particles.slots.iter().filter(|q| q.life > 0 && q.flags & 0x10 != 0).count());
+                    if let Some(p) = self.play.player.as_ref() {
+                        println!("buzz at {:.1?} facing {} health {} on floor {} surface {:?} prints {:x} flat particles {}", p.pos, p.facing, p.health, p.on_floor, p.surface, p.footprints, self.play.particles.slots.iter().filter(|q| q.life > 0 && q.flags & 0x10 != 0).count());
                     }
                 }
                 ShotStep::Boss => {
@@ -4140,7 +4071,7 @@ impl Viewer {
                 }
                 ShotStep::Results(r) => {
                     if let Some(f) = self.front.as_mut() {
-                        f.state.random = self.random_table.clone().unwrap_or_default();
+                        f.state.random = self.play.random_table.clone().unwrap_or_default();
                         f.state.level = 1;
                         f.state.level_done(Some(*r));
                     }
@@ -4158,7 +4089,7 @@ impl Viewer {
         let Some(rgb) = self.gfx.as_ref().and_then(Gfx::capture) else { return };
         fs::write(&shot.out, ts2::png::encode_rgb(shot_size()[0], shot_size()[1], &rgb)).expect("write shot");
         println!("shot written to {} (camera {:.1?} yaw {:.3} pitch {:.3})", shot.out, self.cam.pos, self.cam.yaw, self.cam.pitch);
-        if let Some(p) = self.player.as_ref() {
+        if let Some(p) = self.play.player.as_ref() {
             println!("buzz at {:.1?} facing {} health {} on floor {}", p.pos, p.facing, p.health, p.on_floor);
         }
     }
@@ -4168,7 +4099,7 @@ impl Viewer {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && self.director
             && self.looking
-            && self.player.as_ref().is_none_or(|p| p.first_person != 4)
+            && self.play.player.as_ref().is_none_or(|p| p.first_person != 4)
         {
             if let Some(capture::View::Fixed(p)) = self.view.as_mut() {
                 p.yaw += dx as f32 * 0.003;
@@ -4181,7 +4112,7 @@ impl Viewer {
         }
         // First person: the mouse turns and tilts the view (0.8 units of 4096, about 0.07°, a count).
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && self.player.as_ref().is_some_and(|p| p.first_person == 4)
+            && self.play.player.as_ref().is_some_and(|p| p.first_person == 4)
         {
             self.fp_mouse[0] += dx as f32 * 0.8;
             self.fp_mouse[1] += dy as f32 * 0.8;
@@ -4276,7 +4207,7 @@ impl Viewer {
         f.sprites = exe.as_ref().map(|e| ts2::hud::sprite_table(e, if f.scene.0 > ts2::campaign::HUB { ts2::campaign::FRONT } else { f.scene.0 })).unwrap_or_default();
         f.track = None;
         match f.state.screen {
-            ts2::frontend::Screen::Select => f.state.begin_select(&self.level_lists, self.random_table.clone().unwrap_or_default()),
+            ts2::frontend::Screen::Select => f.state.begin_select(&self.play.level_lists, self.play.random_table.clone().unwrap_or_default()),
             ts2::frontend::Screen::Demo(_) => {
                 self.toggle_play();
                 if let Some((_, n)) = self.demo_file.take() {
@@ -4286,10 +4217,10 @@ impl Viewer {
             ts2::frontend::Screen::Play(_) => {
                 let (lives, abilities) = (f.state.progress.lives, f.state.progress.abilities);
                 self.toggle_play();
-                if let Some(p) = self.player.as_mut() {
+                if let Some(p) = self.play.player.as_mut() {
                     p.lives = lives;
                 }
-                if let Some(l) = self.script.as_mut() {
+                if let Some(l) = self.play.script.as_mut() {
                     l.abilities |= abilities;
                 }
             }
@@ -4438,11 +4369,11 @@ impl Viewer {
             self.cam.pitch = w.y.clamp(-1.0, 1.0).asin();
         }
         for (id, pos, yaw) in frame.pieces {
-            self.specials.set_pos(id as i32, pos);
-            self.specials.set_angles(id as i32, [0, yaw, 0]);
+            self.play.specials.set_pos(id as i32, pos);
+            self.play.specials.set_angles(id as i32, [0, yaw, 0]);
         }
         for (id, on) in frame.shown {
-            self.specials.set_scale(id as i32, [if on { 0x1000 } else { 0 }; 3]);
+            self.play.specials.set_scale(id as i32, [if on { 0x1000 } else { 0 }; 3]);
         }
     }
 
@@ -4453,18 +4384,18 @@ impl Viewer {
         let Some(f) = self.front.as_mut() else { return };
         let ts2::frontend::Screen::Play(n) = f.state.screen else { return };
         let id = f.state.tables.order.get(n - 1).copied().unwrap_or(0);
-        let boss = self.pickups.as_ref().is_some_and(|p| p.token_ids.is_empty());
-        let mut bits = self.pickups.as_ref().map_or(0, |p| p.tokens);
+        let boss = self.play.pickups.as_ref().is_some_and(|p| p.token_ids.is_empty());
+        let mut bits = self.play.pickups.as_ref().map_or(0, |p| p.tokens);
         if !quit && boss {
             bits |= 0x80;
         }
         let before = f.state.progress.tokens[id];
         f.state.progress.tokens[id] |= bits;
         // Lives and abilities are the game's, not the level's: they carry on.
-        if let Some(p) = &self.player {
+        if let Some(p) = &self.play.player {
             f.state.progress.lives = p.lives;
         }
-        if let Some(l) = &self.script {
+        if let Some(l) = &self.play.script {
             f.state.progress.abilities = l.abilities;
         }
         if quit {
@@ -4474,15 +4405,15 @@ impl Viewer {
             let result = (!boss).then(|| ts2::frontend::LevelResult {
                 before,
                 now: f.state.progress.tokens[id],
-                coins: self.pickups.as_ref().map_or(0, |p| p.coins),
-                abilities: self.script.as_ref().map_or(0, |l| l.abilities),
+                coins: self.play.pickups.as_ref().map_or(0, |p| p.coins),
+                abilities: self.play.script.as_ref().map_or(0, |l| l.abilities),
             });
             if f.state.random.is_empty() {
-                f.state.random = self.random_table.clone().unwrap_or_default();
+                f.state.random = self.play.random_table.clone().unwrap_or_default();
             }
             f.state.level_done(result);
         }
-        self.player = None;
+        self.play.player = None;
     }
 }
 
@@ -4589,6 +4520,14 @@ enum ShotStep {
     FastForward(u32),
     /// `replay:<file>`: plays back an input recording from Buzz's spawn.
     Replay(String),
+    /// `demo:n`: puts Buzz at the level's start and plays the game's own attract demo
+    /// `data\PAD\PATHnn.BIN` (0x49DFE0's replay) on him.
+    Demo(usize),
+    /// `trace:<file>`: writes the game's state after every update (a capture tool, for checking
+    /// that a change leaves play exactly as it was).
+    Trace(String),
+    /// `won`: the level's script says its token is won (starts the token sequence).
+    Won,
     /// `fix:`, `track:`, `follow:`, `view:game`: the drawn view (None: the game's camera).
     View(Option<capture::View>),
     /// `path` / `path:ease`: a new camera path (keys follow).
@@ -4673,6 +4612,12 @@ impl Shot {
                 shot.script.push(ShotStep::FastForward(n));
             } else if let Some(f) = w.strip_prefix("replay:") {
                 shot.script.push(ShotStep::Replay(f.to_string()));
+            } else if let Some(n) = w.strip_prefix("demo:").and_then(|n| n.parse().ok()) {
+                shot.script.push(ShotStep::Demo(n));
+            } else if let Some(f) = w.strip_prefix("trace:") {
+                shot.script.push(ShotStep::Trace(f.to_string()));
+            } else if w == "won" {
+                shot.script.push(ShotStep::Won);
             } else if w == "view:game" {
                 shot.script.push(ShotStep::View(None));
             } else if let Some(v) = w.strip_prefix("fix:").map(nums).filter(|v| v.len() == 5) {
@@ -4961,10 +4906,10 @@ fn main() {
     });
     // A level opened on its own (the level tester): every ability Mr Potato Head gives is
     // already Buzz's (0x52F2D8), so the gadgets' cages are open from the start.
-    if let Some(l) = viewer.script.as_mut() {
+    if let Some(l) = viewer.play.script.as_mut() {
         l.abilities = 0xFF;
         // (Unset is marked 0xFF too; this makes the first tick open the gates.)
-        viewer.abilities_shown = 0;
+        viewer.play.abilities_shown = 0;
     }
     if let Some(path) = record_input.clone() {
         let mut log = capture::InputLog::default();
@@ -5240,6 +5185,7 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         fp.settle_hooks(&world);
         fp
     };
+    let lamps = level_no.map_or_else(Default::default, |lv| ts2::flares::Lamps::new(lv, &level_lists));
     let mut viewer = Viewer {
         backdrop,
         backdrop_image,
@@ -5250,8 +5196,28 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         level_far,
         billboards: [near_bb, far_bb],
         cull,
-        world,
-        player: None,
+        play: ts2::play::Play {
+            world,
+            player: None,
+            random_table,
+            poles,
+            ledges,
+            orig_cam: None,
+            abilities_shown: u8::MAX,
+            pickups,
+            specials,
+            boxes,
+            script,
+            creatures,
+            lasers,
+            particles,
+            rewards: ts2::rewards::Rewards::new(&level_lists),
+            tokens: Default::default(),
+            potato_part: 0,
+            lights: level_no.map_or_else(Default::default, |lv| ts2::lights::Lights::new(game_exe.as_ref(), lv)),
+            level_lists,
+            ticks_run: 0,
+        },
         player_creature,
         play_as,
         skate,
@@ -5263,9 +5229,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         anim_preview: None,
         jump_pressed: false,
         collision_batch,
-        random_table,
-        poles,
-        ledges,
         show_collision: false,
         stomp_pressed: false,
         ngn,
@@ -5279,8 +5242,6 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         interp: Interp::default(),
         rocket_on: false,
         rain: None,
-        orig_cam: None,
-        abilities_shown: u8::MAX,
         use_orig_cam: true,
         keys: Default::default(),
         pad: Default::default(),
@@ -5302,23 +5263,15 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         speed: 1.0,
         color_mode: 1,
         alpha_test: true,
-        pickups,
-        specials,
-        boxes,
-        script,
-        creatures,
         jingles: Vec::new(),
         hud: String::new(),
         fire_pressed: false,
         fire_held: false,
-        lasers,
         beam_sprite,
         laser_pose,
         hud_state: Default::default(),
         hud_sprites,
         hud_last: [0; 3],
-        particles,
-        rewards: ts2::rewards::Rewards::new(&level_lists),
         look,
         look_pressed: false,
         board_pressed: false,
@@ -5327,19 +5280,12 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         talk_square: false,
         jump_blocked: false,
         fp_mouse: [0.0; 2],
-        token_seq: 0,
-        token_choice: 0,
-        potato_part: 0,
-        token_timer: 0,
-        exit_tick: None,
         menu_nav: 0,
         hud_frames: 0,
         front: None,
         flare_table: game_exe.as_ref().map(ts2::flares::table).unwrap_or_default(),
-        lamps: level_no.map_or_else(Default::default, |lv| ts2::flares::Lamps::new(lv, &level_lists)),
+        lamps,
         lens_flare: true,
-        lights: level_no.map_or_else(Default::default, |lv| ts2::lights::Lights::new(game_exe.as_ref(), lv)),
-        level_lists,
         quit_level: false,
         pause: None,
         pause_pressed: false,
@@ -5371,15 +5317,15 @@ fn load(path: &str, creature: Option<&str>) -> Result<Viewer, String> {
         director_keys: Default::default(),
         hide_hud: false,
         alt_held: false,
-        ticks_run: 0,
         recorder: None,
         replay: None,
         isolate: None,
+        trace: None,
         level_ended: false,
     };
     // The first-person helmet and arms only show in first person.
     for id in ts2::look::MODEL {
-        viewer.specials.set_scale(id, [0; 3]);
+        viewer.play.specials.set_scale(id, [0; 3]);
     }
     Ok(viewer)
 }
@@ -5621,7 +5567,7 @@ mod front_tests {
                 assert!(v.ngn.textures.iter().any(|x| x.name.eq_ignore_ascii_case(&name)), "scene {scene}: sprite {s:#x} needs {name}");
             }
             if scene == ts2::campaign::HUB {
-                assert!(v.level_lists.iter().any(|l| l.kind == 2 && l.points.len() == 48));
+                assert!(v.play.level_lists.iter().any(|l| l.kind == 2 && l.points.len() == 48));
             }
             // The menus' select, move and cancel sounds (0x4A37E0 ids 0–2).
             let bank = ts2::audio::SoundBank::load(&exe, &game.join("data/sfx"), scene).unwrap();

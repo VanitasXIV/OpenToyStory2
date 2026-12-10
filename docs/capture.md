@@ -55,6 +55,9 @@ The script words:
 | `speed:X` | How much game time passes per output frame. `speed:0.25` is 4× slow motion. Between ticks, frames are blended, so slow motion stays smooth. |
 | `hud:off` / `hud:on` | Hides or shows the HUD. |
 | `replay:run.ts2in` | Puts Buzz at the level's start and plays the recording. Use this instead of `play`. When the recording ends, every key is let go. |
+| `demo:N` | Puts Buzz at the level's start and plays the game's own attract demo for level N (`data\PAD\PATHnn.BIN`; levels 1–5, 7, 8, 10–14 have one). |
+| `trace:file.txt` | From here on, writes a line per update: the tick, Buzz's position and a hash of the game's state (Buzz, camera, pickups, token sequence, creatures, special objects). With `TS2_TRACE=full` set, the whole state too. Two builds that give the same file play the same. |
+| `won` | The level's script says its token is won: the token sequence starts (Buzz stops, then the menu). |
 | `ff:N` | Runs N game ticks without drawing, for example to skip to the moment you want. |
 | `play` | Puts Buzz at the level's start, as F does. |
 | `+Key` / `-Key` | Presses or lets go of a key (winit names: `KeyW`, `Space`, …). |
