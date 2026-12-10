@@ -217,6 +217,23 @@ impl Play {
         (play, notes)
     }
 
+    /// Puts Buzz in the level with his feet at `feet` (game units), facing `facing` (12-bit),
+    /// animated by the exe's move table if given, and the follow camera behind him. The
+    /// level's start is `exe.player_start(level)`, its feet `world.start_floor(pos)`.
+    pub fn put_buzz(&mut self, feet: Vec3, facing: i32, anim: Option<crate::buzz::BuzzAnimator>) {
+        let mut player = crate::game::Player::new(feet);
+        player.set_facing(facing);
+        player.anim = anim;
+        if let Some(r) = &self.random_table {
+            player.set_random_table(r.clone());
+        }
+        player.set_poles(self.poles.clone());
+        player.set_ledges(self.ledges.0.clone(), self.ledges.1.clone());
+        self.orig_cam = Some(crate::camera::Camera::new(&player));
+        self.player = Some(player);
+        self.ticks_run = 0;
+    }
+
     /// Buzz's ticks for `dt` seconds (0x436220): before each, the boxes and the level script
     /// (0x433700) and, on all but the last, the follow camera, as that tick left him.
     pub fn buzz_frame(&mut self, input: crate::game::Input, dt: f32, camera: CameraInput) -> BuzzFrame {

@@ -1023,6 +1023,17 @@ pub fn stick_heading(stick: [i32; 2], camera_to_buzz: i32) -> Option<(i32, i32)>
     Some(((crate::boxes::angle12(x, y) + camera_to_buzz) & 0xFFF, strength))
 }
 
+/// `Input::move_xz` for the stick if past its dead zone, else the d-pad bits (full strength),
+/// both turned by the camera-to-Buzz angle.
+pub fn move_input(stick: [i32; 2], dpad: u8, camera_to_buzz: i32) -> [f32; 2] {
+    let heading = stick_heading(stick, camera_to_buzz).or_else(|| dpad_heading(dpad, camera_to_buzz).map(|a| (a, 0x4000)));
+    heading.map_or([0.0; 2], |(a, strength)| {
+        let r = a as f32 / 4096.0 * std::f32::consts::TAU;
+        let m = strength as f32 / 16384.0;
+        [r.sin() * m, r.cos() * m]
+    })
+}
+
 /// Deviation (mod): first-person walking speed, as a share of his running top speed.
 const FP_WALK: f32 = 1.0;
 

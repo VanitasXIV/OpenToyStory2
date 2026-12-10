@@ -2,10 +2,12 @@
 
 The engine library (`ts2`, without its `desktop` feature) built as 3DS homebrew with
 [ctru-rs](https://github.com/rust3ds/ctru-rs) and [citro3d-rs](https://github.com/rust3ds/citro3d-rs).
-For now it loads level 1 from your own game files on the SD card and draws its static scenery
-on the top screen with a free camera; the bottom screen shows what the level costs (file,
-triangles, vertex and texture memory, linear memory left) and the frame rate. Billboards,
-special objects, creatures, Buzz, sound (NDSP) and the game loop come next.
+For now it loads level 1 from your own game files on the SD card, draws its static scenery
+on the top screen and runs the engine's game (`ts2::play`): Buzz runs, jumps and collides as on
+the PC, with the original's follow camera. Until his model is drawn, a green box stands where he
+is. The bottom screen shows what the level costs (file, triangles, vertex and texture memory,
+linear memory left) and the frame rate. Buzz's model, special objects, creatures, pickups, the
+laser, sound (NDSP) and the HUD come next.
 
 It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
 speed and memory on an Old 3DS. Azahar's timings don't stand for the hardware's.
@@ -45,23 +47,43 @@ The game files are never part of the build. Copy from your own install to the SD
 
 ```
 sd:/3ds/ts2/toy2.exe
+sd:/3ds/ts2/data/rand.dat
 sd:/3ds/ts2/data/level01/level.ngn
+sd:/3ds/ts2/data/level01/level.raw
+sd:/3ds/ts2/data/level01/level.dat
+sd:/3ds/ts2/data/level01/TERRAIN.ALL
 ```
 
-(`toy2.exe` gives Buzz's start, where the camera begins.) In Azahar the SD card is
-`%APPDATA%\Azahar\sdmc`.
+(`toy2.exe` gives Buzz's start and moves; `TERRAIN.ALL` is what he collides with; `level.dat`
+holds the pickups, poles, ledges and boxes; `level.raw` the creatures' places; `rand.dat` the
+game's random bytes.) In Azahar the SD card is `%APPDATA%\Azahar\sdmc`.
 
 - **Emulator:** open the `.3dsx` in [Azahar](https://azahar-emu.org).
 - **3DS with homebrew (Luma3DS):** copy the `.3dsx` to `sd:/3ds/` and start it from the
   Homebrew Launcher. Or `cargo +nightly 3ds run --address <3ds ip>` sends it over Wi-Fi to the
   Homebrew Launcher waiting with Y (3dslink).
 
-Controls: circle pad moves (hold B to go faster), D-pad turns, L/R go down and up, Y shows or
-hides the low-detail mesh set, SELECT prints the view as a desktop `fix:` word, START exits.
+Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
+
+| 3DS | Original | |
+|---|---|---|
+| Circle pad | Stick | run; climb |
+| B | Cross | jump |
+| A | Circle | stomp in the air, spin on the ground |
+| D-pad left / right | L2 / R2 | swing the camera |
+| Touch the bottom screen | camera button | camera behind Buzz |
+| Y | Square | laser (not yet) |
+| R | L1 | first person (not yet) |
+| L | | pick a target in first person (not yet) |
+| START | | exit |
+
+SELECT switches to a free camera and back, printing the view as a desktop `fix:` word. In the
+free camera the circle pad moves (hold B to go faster), the D-pad turns, L/R go down and up and
+Y shows or hides the low-detail mesh set.
 
 To compare with the desktop viewer from the same place, put a `fix:x,y,z,yaw,pitch` word (as
 the viewer's F7 or the 3DS's SELECT prints it) in `sd:/3ds/ts2/camera.txt`: the 3DS starts
-there, and `ts2-viewer --level 1 --shot out.png "hud:off fix:..."` renders the same view.
+there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:..."` renders the same view.
 
 ## Level 1, measured (Azahar 2127.1)
 
@@ -81,5 +103,7 @@ there, and `ts2-viewer --level 1 --shot out.png "hud:off fix:..."` renders the s
 - The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
   sets are drawn in full.
 - Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
-- No special objects (doors, movers), creatures or Buzz yet; no room culling.
+- No special objects (doors, movers), creatures or Buzz's model yet (a box marks him); no
+  room culling.
+- Buzz is drawn where the last tick left him, without the desktop's blending between ticks.
 - Textures are resized to powers of two and sampled nearest, as on the desktop; kept at RGBA8.

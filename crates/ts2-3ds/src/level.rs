@@ -51,9 +51,6 @@ pub struct Level {
     pub images: Vec<Option<Image>>,
     /// Camera-facing quads (code 5/6 groups: spindles, rails, webs), rebuilt every frame.
     pub billboards: Vec<(Set, ts2::scene::Billboard)>,
-    /// Where Buzz starts (world space) and the way he faces (radians), if the exe knows.
-    pub start: Option<([f32; 3], f32)>,
-    pub file_bytes: usize,
 }
 
 impl Level {
@@ -70,21 +67,21 @@ impl Level {
     }
 }
 
-/// Loads level `number` (1..=15) from `game` (the folder with `toy2.exe` and `data\`).
-pub fn load(game: &Path, number: usize) -> Result<Level, String> {
-    let dir = game.join("data").join(format!("level{number:02}"));
-    let bytes = std::fs::read(dir.join("level.ngn")).map_err(|e| format!("{}: {e}", dir.join("level.ngn").display()))?;
-    let file_bytes = bytes.len();
+/// Level `number`'s file (1..=15) under `game` (the folder with `toy2.exe` and `data\`).
+pub fn path(game: &Path, number: usize) -> std::path::PathBuf {
+    game.join("data").join(format!("level{number:02}")).join("level.ngn")
+}
+
+/// Reads and parses a level file.
+pub fn read(path: &Path) -> Result<(Ngn, usize), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let ngn = ngn::parse(&bytes).map_err(|e| format!("level.ngn: {e}"))?;
-    drop(bytes);
+    Ok((ngn, bytes.len()))
+}
 
-    let start = std::fs::read(game.join("toy2.exe"))
-        .ok()
-        .and_then(|b| ts2::formats::exe::Exe::parse(b).ok())
-        .and_then(|e| e.player_start(number).ok())
-        .map(|s| (ts2::view::game_to_world(s.pos).to_array(), s.yaw_radians()));
-
-    let (draws, billboards) = draws(&ngn);
+/// The level's scenery and the textures it uses, ready for the GPU.
+pub fn build(ngn: &Ngn) -> Level {
+    let (draws, billboards) = draws(ngn);
     let used: std::collections::BTreeSet<usize> = draws.iter().filter_map(|d| d.texture).chain(billboards.iter().filter_map(|(_, b)| b.texture)).collect();
     let images = ngn
         .textures
@@ -92,7 +89,7 @@ pub fn load(game: &Path, number: usize) -> Result<Level, String> {
         .enumerate()
         .map(|(i, t)| used.contains(&i).then(|| ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY))).flatten().and_then(|img| tile(&img)))
         .collect();
-    Ok(Level { draws, images, billboards, start, file_bytes })
+    Level { draws, images, billboards }
 }
 
 /// The level's static scenery (special objects not yet), split into draws, and its billboards.

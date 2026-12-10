@@ -1,11 +1,15 @@
-//! OpenToyStory2 on the Nintendo 3DS: level 1's scenery, read from the player's own game files
-//! on the SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with
-//! citro3d on the top screen with a free camera. The bottom screen shows what it costs.
+//! OpenToyStory2 on the Nintendo 3DS: level 1, read from the player's own game files on the
+//! SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with citro3d on
+//! the top screen. Buzz runs the engine's game (for now a box marks him) with the follow
+//! camera; the bottom screen shows what it costs.
 //!
-//! Controls: circle pad moves, D-pad turns, L/R go down/up, Y toggles the low-detail set,
-//! SELECT prints the view as a desktop `fix:` word, START quits.
+//! Controls: circle pad runs, B jumps, A stomps / spins, D-pad left/right swing the camera,
+//! touching the bottom screen puts it behind Buzz.
+//! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y toggles
+//! the low-detail set) and back, printing the view as a desktop `fix:` word. START quits.
 
 mod level;
+mod play;
 
 use citro3d::math::{AspectRatio, ClipPlanes, Matrix4, Projection};
 use citro3d::render::{ClearFlags, DepthFormat, Target};
@@ -31,7 +35,9 @@ fn main() {
     println!("OpenToyStory2 for Nintendo 3DS");
     println!("loading level {LEVEL} from {GAME_DIR} ...");
     let free_before = linear_free();
-    let level = match level::load(std::path::Path::new(GAME_DIR), LEVEL) {
+    let game_dir = std::path::Path::new(GAME_DIR);
+    let level_path = level::path(game_dir, LEVEL);
+    let (ngn, file_bytes) = match level::read(&level_path) {
         Ok(l) => l,
         Err(e) => {
             println!("\x1b[31mcould not load the level:\x1b[0m\n{e}");
@@ -41,7 +47,14 @@ fn main() {
             return;
         }
     };
-    println!("level.ngn       {:6} KB", level.file_bytes / 1024);
+    let exe = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok());
+    let level = level::build(&ngn);
+    let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
+    drop((ngn, exe));
+    for n in notes {
+        println!("{n}");
+    }
+    println!("level.ngn       {:6} KB", file_bytes / 1024);
     println!("triangles       {:6}", level.triangles());
     println!("vertices        {:6} KB", level.vertex_bytes() / 1024);
     println!("textures {:2}     {:6} KB", level.images.iter().flatten().count(), level.texture_bytes() / 1024);
@@ -89,8 +102,9 @@ fn main() {
     println!("linear memory used {:5} KB", (free_before.saturating_sub(linear_free())) / 1024);
     println!("linear memory free {:5} KB", linear_free() / 1024);
     println!();
-    println!("circle pad move, D-pad turn");
-    println!("L/R down/up, Y far set, START quit");
+    println!("circle pad run, B jump, A stomp");
+    println!("D-pad camera, SELECT free");
+    println!("camera, START quit");
 
     let textured = texenv::TexEnv::new()
         .src(texenv::Mode::BOTH, texenv::Source::Texture0, Some(texenv::Source::PrimaryColor), None)
@@ -105,16 +119,16 @@ fn main() {
         [Set::Far, Set::Near].map(|s| level.billboards.iter().filter(|(bs, _)| *bs == s).map(|(_, b)| b.clone()).collect());
     println!("billboards      {:6}", billboards[0].len() + billboards[1].len());
 
-    // `camera.txt` beside the game files, holding a desktop `fix:x,y,z,yaw,pitch` word, sets
-    // the first view; otherwise it starts just above Buzz's start.
-    let (pos, yaw) = level.start.map_or(([0.0; 3], 0.0), |(p, y)| (p, y));
-    let mut cam = std::fs::read_to_string(format!("{GAME_DIR}/camera.txt"))
-        .ok()
-        .and_then(|s| parse_fix(&s))
-        .unwrap_or(ts2::view::Camera { pos: glam29::Vec3::from(pos) + glam29::Vec3::new(0.0, 3.0, 0.0), yaw, pitch: -0.15 });
+    // The view follows Buzz. `camera.txt` beside the game files, holding a desktop
+    // `fix:x,y,z,yaw,pitch` word, starts in the free camera there instead.
+    let fixed = std::fs::read_to_string(format!("{GAME_DIR}/camera.txt")).ok().and_then(|s| parse_fix(&s));
+    let mut free = fixed.is_some() || game.player.is_none();
+    let mut cam = fixed.or(game.orig_cam.as_ref().map(ts2::view::follow_view)).unwrap_or(ts2::view::Camera { pos: glam29::Vec3::ZERO, yaw: 0.0, pitch: 0.0 });
+    let mut pressed = play::Pressed::default();
     let mut show_far = true;
     let mut frames = 0u32;
     let mut last = std::time::Instant::now();
+    let mut frame_start = std::time::Instant::now();
     // Last frame's billboard buffers: kept until this frame has begun, when the GPU is done with them.
     let mut _kept: Vec<(Set, Option<usize>, Blend, buffer::Info)> = Vec::new();
 
@@ -122,16 +136,33 @@ fn main() {
         hid.scan_input();
         let held = hid.keys_held();
         let down = hid.keys_down();
+        // Game time: a long stall (loading, the HOME menu) doesn't run a burst of ticks.
+        let dt = frame_start.elapsed().as_secs_f32().min(0.1);
+        frame_start = std::time::Instant::now();
         if down.contains(KeyPad::START) {
             break;
         }
-        if down.contains(KeyPad::Y) {
-            show_far = !show_far;
-        }
-        if down.contains(KeyPad::SELECT) {
+        if down.contains(KeyPad::SELECT) && game.player.is_some() {
+            free = !free;
             print!("\x1b[26;1Hfix:{:.2},{:.2},{:.2},{:.3},{:.3}      ", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch);
         }
-        steer(&mut cam, &hid, held);
+        if free {
+            if down.contains(KeyPad::Y) {
+                show_far = !show_far;
+            }
+            steer(&mut cam, &hid, held);
+        } else {
+            let (input, camera) = play::input(&game, held, down, hid.circlepad_position(), &mut pressed);
+            let frame = game.buzz_frame(input, dt, camera);
+            game.follow_camera(frame.ticks, ts2::camera::DISTANCE);
+            if let Some(p) = game.player.as_mut() {
+                // The laser isn't on the 3DS yet.
+                p.shots.clear();
+            }
+            if let Some(c) = &game.orig_cam {
+                cam = ts2::view::follow_view(c);
+            }
+        }
 
         let projection: Matrix4 = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 }).into();
         let view = Matrix4::from(to_c3d(cam.view()));
@@ -140,16 +171,22 @@ fn main() {
         // Billboards face the camera (game space: +Y down, +Z forward).
         let right = glam29::Vec3::new(cam.yaw.cos(), 0.0, cam.yaw.sin());
         let up = right.cross(cam.forward());
-        let game = |v: glam29::Vec3| [v.x, -v.y, -v.z];
+        let to_game = |v: glam29::Vec3| [v.x, -v.y, -v.z];
         let mut bb_draws = Vec::new();
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
-            for b in ts2::scene::billboard_batches(list, game(right), game(up)) {
+            for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
                 for chunk in level::vertices(&b).chunks(level::MAX_DRAW) {
                     let mut info = buffer::Info::new();
                     info.add(buffer::Buffer::new(chunk), attrs.permutation()).unwrap();
                     bb_draws.push((set, b.texture, b.blend, info));
                 }
             }
+        }
+        // Buzz, for now a box at his feet.
+        if let Some(p) = &game.player {
+            let mut info = buffer::Info::new();
+            info.add(buffer::Buffer::new(&play::marker(p.pos.to_array())), attrs.permutation()).unwrap();
+            bb_draws.push((Set::Near, None, Blend::Opaque, info));
         }
 
         instance.render_frame_with(|mut frame| {
@@ -184,7 +221,8 @@ fn main() {
         frames += 1;
         if last.elapsed().as_secs() >= 2 {
             let fps = frames as f32 / last.elapsed().as_secs_f32();
-            let p = ts2::view::world_to_game(cam.pos);
+            // Buzz's feet in game units, else the free camera's place.
+            let p = game.player.as_ref().filter(|_| !free).map_or(ts2::view::world_to_game(cam.pos), |b| b.pos.to_array());
             print!("\x1b[28;1H{fps:4.1} fps  at {:6.0} {:6.0} {:6.0} ", p[0], p[1], p[2]);
             let _ = std::io::Write::flush(&mut std::io::stdout());
             (frames, last) = (0, std::time::Instant::now());

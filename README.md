@@ -20,8 +20,8 @@
 | 0.1 | Engine library builds without the desktop crates (wgpu, winit, rodio, gilrs), checked for 32-bit ARM | Done |
 | 0.2 | View helpers (camera, level batches, room culling, drawing between ticks) moved into the library (`src/view.rs`) | Done |
 | 0.3 | The engine's own input type and sound interface, in place of winit keys and rodio | In progress |
-| 0.4 | The game loop moved from `ts2-viewer` into the library | In progress: loading a level's game, Buzz's ticks and follow camera, token sequence, pickups and creatures moved |
-| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the Old 3DS | In progress: level 1 scenery drawn with a free camera |
+| 0.4 | The game loop moved from `ts2-viewer` into the library | In progress: loading a level's game, putting Buzz in it, Buzz's ticks and follow camera, token sequence, pickups and creatures moved |
+| 1 | A minimal 3DS front end (citro3d, NDSP, HID) that loads level 1, aimed at the Old 3DS | In progress: level 1 scenery drawn; Buzz runs, jumps and collides with the follow camera (a box until his model is drawn) |
 | 2 | Sound, menus, saves, performance; stereoscopic 3D | To do |
 
 The Windows version keeps working throughout: every change is checked against the upstream tests.

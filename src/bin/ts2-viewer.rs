@@ -1806,12 +1806,7 @@ impl Viewer {
                 }
             };
             // A stick past its dead zone wins over the keys, as there.
-            let heading = game::stick_heading(sticks.left, to_buzz).or_else(|| game::dpad_heading(dpad, to_buzz).map(|a| (a, 0x4000)));
-            let move_xz = heading.map_or([0.0; 2], |(a, strength)| {
-                let r = a as f32 / 4096.0 * std::f32::consts::TAU;
-                let m = strength as f32 / 16384.0;
-                [r.sin() * m, r.cos() * m]
-            });
+            let move_xz = game::move_input(sticks.left, dpad, to_buzz);
             // In a conversation Buzz stands still; jump and Square go to the speech box.
             let talking = self.play.script.as_ref().is_some_and(|l| l.cutscene.is_some() || l.look.is_some());
             if talking {
@@ -3002,21 +2997,12 @@ impl Viewer {
             Some(_) if !self.held(Key::ShiftLeft) => self.placed.map_or_else(|| self.play.world.start_floor(g), |p| p.feet(&self.play.world)),
             _ => self.play.world.floor_below(g.x, g.z, g.y - 600.0).map_or(g, |y| Vec3::new(g.x, y, g.z)),
         };
-        let mut player = game::Player::new(feet);
-        player.set_facing(yaw);
-        player.anim = self.buzz.clone();
-        if let Some(r) = &self.play.random_table {
-            player.set_random_table(r.clone());
-        }
-        player.set_poles(self.play.poles.clone());
-        player.set_ledges(self.play.ledges.0.clone(), self.play.ledges.1.clone());
-        self.play.orig_cam = Some(ts2::camera::Camera::new(&player));
+        self.play.put_buzz(feet, yaw, self.buzz.clone());
+        let player = self.play.player.as_ref().expect("just put in");
         self.hud_state.level_start();
         self.hud_last = [player.lives, player.health, self.play.pickups.as_ref().map_or(0, |p| p.coins)];
-        self.play.player = Some(player);
         self.creature_idx = ci;
         self.anim_preview = None;
-        self.play.ticks_run = 0;
         // Whatever the controller is holding has to be pressed again: a recording starts clean.
         self.pad.drop_held();
         self.pad_logged = gamepad::State::default();
