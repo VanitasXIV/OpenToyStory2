@@ -45,6 +45,19 @@ fn model_layout_matches_the_batches() {
                         at += d.len();
                     }
                     assert_eq!(at, out.len());
+                    // The nodes' placements (what the 3DS's shader multiplies by) put every
+                    // vertex where `fill` does, to float rounding.
+                    if lit.is_none() {
+                        let rows = layout.node_affines(origin, yaw, scale, m);
+                        let all = layout.draws().iter().flat_map(|d| d.vertices());
+                        for (v, y) in all.zip(&out) {
+                            let r = &rows[v.node];
+                            let p: [f32; 3] = std::array::from_fn(|k| r[k][0] * v.pos[0] + r[k][1] * v.pos[1] + r[k][2] * v.pos[2] + r[k][3]);
+                            let err = (0..3).map(|k| (p[k] - y.pos[k]).abs()).fold(0.0, f32::max);
+                            let size = y.pos.iter().fold(1.0f32, |a, c| a.max(c.abs()));
+                            assert!(err <= size * 1e-5, "level {level} creature {} pose {pi}: {p:?} != {:?}", c.name, y.pos);
+                        }
+                    }
                     checked += 1;
                 }
             }

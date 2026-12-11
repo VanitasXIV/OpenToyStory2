@@ -20,6 +20,7 @@ use level::Set;
 use ts2::scene::Blend;
 
 static SHADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/level.shbin"));
+static MODEL_SHADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.shbin"));
 
 /// Where the game files go on the SD card.
 const GAME_DIR: &str = "sdmc:/3ds/ts2";
@@ -108,6 +109,26 @@ fn main() {
     attrs.add_loader(attrib::Register::V0, attrib::Format::Float, 3).unwrap();
     attrs.add_loader(attrib::Register::V1, attrib::Format::Float, 2).unwrap();
     attrs.add_loader(attrib::Register::V2, attrib::Format::UnsignedByte, 4).unwrap();
+
+    // Buzz's model, posed and lit on the GPU: its vertices go up once, and a frame sends only
+    // each node's placement and the light (a model with more nodes than the shader takes is
+    // posed on the CPU, as the moving geometry).
+    let model_library = shader::Library::from_bytes(MODEL_SHADER).expect("model shader");
+    let model_program = shader::Program::new(model_library.get(0).unwrap()).expect("model shader program");
+    let model_uniform = |name| model_program.get_vertex_uniform(name).unwrap();
+    let (model_projection, bones_uniform, light_uniform, colour_uniform) = (model_uniform("projection"), model_uniform("bones"), model_uniform("light"), model_uniform("colour"));
+    let mut model_attrs = attrib::Info::new();
+    model_attrs.add_loader(attrib::Register::V0, attrib::Format::Float, 4).unwrap();
+    model_attrs.add_loader(attrib::Register::V1, attrib::Format::Float, 4).unwrap();
+    model_attrs.add_loader(attrib::Register::V2, attrib::Format::Float, 2).unwrap();
+    model_attrs.add_loader(attrib::Register::V3, attrib::Format::UnsignedByte, 4).unwrap();
+    let gpu_model = layout.as_ref().filter(|l| l.nodes() <= level::BONES).map(|l| {
+        let (v, ranges) = level::model_vertices(l);
+        let mut info = buffer::Info::new();
+        info.add(buffer::Buffer::new(&v), model_attrs.permutation()).unwrap();
+        (info, ranges)
+    });
+    let mut bones: Vec<citro3d::math::FVec4> = Vec::with_capacity(3 * level::BONES);
 
     // GPU copies: one vertex buffer per draw, one texture per used level texture.
     let draws: Vec<(level::Draw, buffer::Info)> = level
@@ -263,12 +284,18 @@ fn main() {
                         let overlay = ts2::view::player_overlay(p, &pose, &laser_table);
                         let matrices = ts2::scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay));
                         let yaw = p.facing as f32 / 4096.0 * std::f32::consts::TAU + std::f32::consts::PI;
-                        posed.clear();
-                        layout.fill(p.pos.to_array(), yaw, 1.0, &matrices, Some(&light), &mut posed);
-                        let mut at = 0;
-                        for d in layout.draws() {
-                            emit(&mut dynamic, &mut bb_draws, Set::Near, d.texture, d.blend, posed[at..at + d.len()].iter().map(level::vertex));
-                            at += d.len();
+                        if let Some((_, ranges)) = &gpu_model {
+                            bones.clear();
+                            bones.extend(layout.node_affines(p.pos.to_array(), yaw, 1.0, &matrices).iter().flat_map(level::world_rows));
+                            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), true)));
+                        } else {
+                            posed.clear();
+                            layout.fill(p.pos.to_array(), yaw, 1.0, &matrices, Some(&light), &mut posed);
+                            let mut at = 0;
+                            for d in layout.draws() {
+                                emit(&mut dynamic, &mut bb_draws, Set::Near, d.texture, d.blend, posed[at..at + d.len()].iter().map(level::vertex));
+                                at += d.len();
+                            }
                         }
                     }
                 }
@@ -310,13 +337,36 @@ fn main() {
             frame.bind_program(&program);
             frame.set_attr_info(&attrs);
             frame.bind_vertex_uniform(projection_uniform, mvp);
+            // The light for the model shader: the way it travels negated, in world axes.
+            let d = light.dir;
+            let (light_dir, light_colour) = (citro3d::math::FVec4::new(-d[0], d[1], d[2], 0.0), citro3d::math::FVec4::new(light.colour[0], light.colour[1], light.colour[2], 0.0));
+            let mut on_model = false;
             for set in [Set::Far, Set::Near] {
                 if set == Set::Far && !show_far {
                     continue;
                 }
-                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None));
-                let moving = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, range)| (*t, *b, true, block_info, Some(range.clone())));
-                for (tex, mode, two_sided, info, range) in scenery.chain(moving) {
+                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, false));
+                let moving = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, range, model)| match (model, &gpu_model) {
+                    (true, Some((info, _))) => (*t, *b, true, info, Some(range.clone()), true),
+                    _ => (*t, *b, true, block_info, Some(range.clone()), false),
+                });
+                for (tex, mode, two_sided, info, range, model) in scenery.chain(moving) {
+                    // Switch shaders only where the model's draws begin and end.
+                    if model != on_model {
+                        on_model = model;
+                        if model {
+                            frame.bind_program(&model_program);
+                            frame.set_attr_info(&model_attrs);
+                            frame.bind_vertex_uniform(model_projection, mvp);
+                            frame.bind_vertex_uniform(bones_uniform, bones.as_slice());
+                            frame.bind_vertex_uniform(light_uniform, light_dir);
+                            frame.bind_vertex_uniform(colour_uniform, light_colour);
+                        } else {
+                            frame.bind_program(&program);
+                            frame.set_attr_info(&attrs);
+                            frame.bind_vertex_uniform(projection_uniform, mvp);
+                        }
+                    }
                     match tex.and_then(|t| textures.get(t)?.as_ref()) {
                         Some(t) => {
                             frame.bind_texture(texture::Index::Texture0, t);
@@ -369,7 +419,7 @@ const DYNAMIC: usize = 32768;
 /// overflow the block, is left out.
 fn emit(
     dynamic: &mut Vec<level::Vertex>,
-    draws: &mut Vec<(Set, Option<usize>, Blend, std::ops::Range<u16>)>,
+    draws: &mut Vec<(Set, Option<usize>, Blend, std::ops::Range<u16>, bool)>,
     set: Set,
     texture: Option<usize>,
     blend: Blend,
@@ -380,7 +430,7 @@ fn emit(
         return;
     }
     dynamic.extend(vertices);
-    draws.push((set, texture, blend, start as u16..(start + n - 1) as u16));
+    draws.push((set, texture, blend, start as u16..(start + n - 1) as u16, false));
 }
 
 /// Free camera: circle pad walks along the view, the D-pad turns, L and R sink and rise.

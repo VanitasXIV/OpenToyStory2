@@ -21,6 +21,47 @@ pub struct Vertex {
     pub color: [u8; 4],
 }
 
+/// The most nodes the model shader takes (its `bones` array holds three rows each).
+pub const BONES: usize = 24;
+
+/// A model vertex as the model shader reads it: the position in its node's space with, in w,
+/// where the node's rows start (3 * node); the normal with, in w, 1 if lit; then as `Vertex`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModelVertex {
+    pub pos: [f32; 4],
+    pub normal: [f32; 4],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+}
+
+/// A model's vertices for the model shader, one draw after another, and each draw's texture,
+/// blend mode and range of them (inclusive, as `draw_arrays` takes it).
+pub fn model_vertices(layout: &ts2::scene::ModelLayout) -> (Vec<ModelVertex>, Vec<(Option<usize>, Blend, std::ops::Range<u16>)>) {
+    let (mut out, mut draws) = (Vec::new(), Vec::new());
+    for d in layout.draws().iter().filter(|d| !d.is_empty()) {
+        let start = out.len();
+        out.extend(d.vertices().iter().map(|v| ModelVertex {
+            pos: [v.pos[0], v.pos[1], v.pos[2], (3 * v.node) as f32],
+            normal: [v.normal[0], v.normal[1], v.normal[2], if v.lit { 1.0 } else { 0.0 }],
+            uv: v.uv,
+            color: [v.color[1], v.color[2], v.color[3], v.color[0]],
+        }));
+        draws.push((d.texture, d.blend, start as u16..(out.len() - 1) as u16));
+    }
+    (out, draws)
+}
+
+/// A node's placement (game space, `ModelLayout::node_affines`) as the model shader's three
+/// rows: then into world space, as `game_to_world` moves a point.
+pub fn world_rows(r: &[[f32; 4]; 3]) -> [citro3d::math::FVec4; 3] {
+    let s = ts2::view::WORLD_SCALE;
+    std::array::from_fn(|k| {
+        let f = if k == 0 { s } else { -s };
+        citro3d::math::FVec4::new(r[k][0] * f, r[k][1] * f, r[k][2] * f, r[k][3] * f)
+    })
+}
+
 /// Which pass of the level a draw belongs to, in drawing order: the low-detail set first, then
 /// (after clearing depth) the detailed set, as the original does (0x4CDDD0).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

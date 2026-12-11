@@ -495,18 +495,26 @@ impl LayoutDraw {
     pub fn is_empty(&self) -> bool {
         self.vertices.is_empty()
     }
+
+    /// Where each of the draw's vertices comes from, three per triangle.
+    pub fn vertices(&self) -> &[LayoutVertex] {
+        &self.vertices
+    }
 }
 
 /// A vertex of a node's mesh (moved by `matrices[node]`, lit if the node is flagged) or of a
 /// patch shared between nodes (moved by its own node's matrix, never lit).
-struct LayoutVertex {
-    node: usize,
-    patch: bool,
-    lit: bool,
-    pos: [f32; 3],
-    normal: [f32; 3],
-    uv: [f32; 2],
-    color: [u8; 4],
+pub struct LayoutVertex {
+    /// The node whose matrix moves it.
+    pub node: usize,
+    pub patch: bool,
+    /// Coloured by the model light (when there is one) in place of `color`'s bytes 1..=3.
+    pub lit: bool,
+    /// In the node's own space, as the matrix takes it.
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
 }
 
 impl ModelLayout {
@@ -562,7 +570,37 @@ impl ModelLayout {
                 );
             }
         }
-        ModelLayout { draws, nodes: c.nodes.len() }
+        let nodes = draws.iter().flat_map(|d| &d.vertices).map(|v| v.node + 1).fold(c.nodes.len(), usize::max);
+        ModelLayout { draws, nodes }
+    }
+
+    /// How many nodes its vertices name (the length of [`ModelLayout::node_affines`]).
+    pub fn nodes(&self) -> usize {
+        self.nodes
+    }
+
+    /// Each node's placement in game space, as [`ModelLayout::fill`] moves its vertices: three
+    /// rows, a vertex's coordinate k being row k dotted with (position, 1). The rotation part
+    /// turns its normals (before they are made unit length).
+    pub fn node_affines(&self, origin: [f32; 3], yaw: f32, scale: f32, matrices: &[Option<[[f32; 4]; 4]>]) -> Vec<[[f32; 4]; 3]> {
+        let mut place = Place::new(origin, yaw);
+        for row in place.m.iter_mut() {
+            for v in row.iter_mut() {
+                *v *= scale;
+            }
+        }
+        let p = &place.m;
+        (0..self.nodes)
+            .map(|n| {
+                // transform(m, ·) then place.apply: row vector times m (with its translation
+                // row 3), then times the placement's rows, plus its offset.
+                let m = matrices.get(n).and_then(|m| m.as_ref()).copied().unwrap_or([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]]);
+                std::array::from_fn(|j| {
+                    let col = |i: usize| m[i][0] * p[0][j] + m[i][1] * p[1][j] + m[i][2] * p[2][j];
+                    [col(0), col(1), col(2), col(3) + place.offset[j]]
+                })
+            })
+            .collect()
     }
 
     /// The draws, in the order [`ModelLayout::fill`] writes their vertices.

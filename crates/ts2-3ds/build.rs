@@ -8,7 +8,7 @@ fn main() {
     let devkitpro = std::env::var("DEVKITPRO").expect("DEVKITPRO must point at devkitPro (e.g. C:/devkitPro)");
     let picasso = PathBuf::from(devkitpro).join("tools").join("bin").join("picasso");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for name in ["level"] {
+    for name in ["level", "model"] {
         let src = format!("shaders/{name}.pica");
         println!("cargo::rerun-if-changed={src}");
         let bin = out.join(format!("{name}.shbin"));

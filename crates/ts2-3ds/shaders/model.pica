@@ -1,0 +1,82 @@
+; A creature's model, posed on the GPU: each vertex is moved by its node's matrix and, on parts
+; flagged lit, coloured by the level's light, as `scene::ModelLayout::fill` does on the CPU.
+
+; Uniforms
+.fvec projection[4]
+; Three rows per node: node space to world space (scene::ModelLayout::node_affines, then
+; game_to_world), so a node's rows start at 3 * its index.
+.fvec bones[72]
+; The way the light travels, negated, world axes; and its colour (1.0 = 0x80).
+.fvec light
+.fvec colour
+
+; Constants
+.constf ones(1.0, 1.0, 1.0, 1.0)
+.constf zeros(0.0, 0.0, 0.0, 0.0)
+.constf bytes(0.00392156862, 0.00392156862, 0.00392156862, 0.00392156862) ; 1 / 255
+.constf half(0.50196078431, 0.50196078431, 0.50196078431, 0.0) ; 128 / 255
+.constf tiny(1e-10, 0.0, 0.0, 0.0)
+; ModelLight::shade's ring of three white lights, negated, world axes.
+.constf ring0(0.0, 0.0, 1.0, 0.0)
+.constf ring1(-0.8660254, 0.0, -0.5, 0.0)
+.constf ring2(0.8660254, 0.0, -0.5, 0.0)
+
+; Outputs
+.out outpos position
+.out outtex texcoord0
+.out outclr color
+
+; Inputs
+.alias inpos v0 ; xyz node space, w = 3 * node
+.alias innrm v1 ; xyz normal, w = 1 if lit
+.alias intex v2
+.alias inclr v3
+
+.proc main
+	mova a0.x, inpos.w
+
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+	dp4 r1.x, bones[a0.x], r0
+	dp4 r1.y, bones[a0.x+1], r0
+	dp4 r1.z, bones[a0.x+2], r0
+	mov r1.w, ones
+
+	dp4 outpos.x, projection[0], r1
+	dp4 outpos.y, projection[1], r1
+	dp4 outpos.z, projection[2], r1
+	dp4 outpos.w, projection[3], r1
+
+	mov outtex, intex
+
+	; The normal, turned by the node and made unit length (a zero normal stays zero).
+	dp3 r2.x, bones[a0.x], innrm
+	dp3 r2.y, bones[a0.x+1], innrm
+	dp3 r2.z, bones[a0.x+2], innrm
+	dp3 r3.x, r2, r2
+	add r3.x, tiny, r3.x
+	rsq r3.x, r3.x
+	mul r2.xyz, r2, r3.xxx
+
+	; How much of each light falls on it: the ring summed, plus the level's light times its colour.
+	dp3 r4.x, ring0, r2
+	dp3 r4.y, ring1, r2
+	dp3 r4.z, ring2, r2
+	dp3 r4.w, light, r2
+	max r4, zeros, r4
+	add r5.x, r4.x, r4.y
+	add r5.x, r5.x, r4.z
+	mov r6, colour
+	mad r6.xyz, r4.www, r6, r5.xxx
+	min r6.xyz, ones, r6
+	mul r6.xyz, half, r6
+
+	; Bytes 0..255 to 0..1; the texture combiner doubles the colour (0x80 = 1.0). A lit part
+	; takes the light's colour, keeping its own alpha.
+	mul r7, bytes, inclr
+	add r6.xyz, r6, -r7
+	mad r7.xyz, innrm.www, r6, r7
+	mov outclr, r7
+
+	end
+.end
