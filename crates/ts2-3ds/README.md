@@ -9,11 +9,12 @@ and particles (the laser's impacts, sparks, smoke, the first-person sights) are 
 comes from the level file, posed by his move table and lit as on the desktop, and the special
 objects (doors, movers, the first-person helmet and arms) stand where the game puts them. The
 level's creatures move and animate as their scripts say, and the pickups are there to take:
-coins, tokens and the rest, Buzz's lost lives bringing him back to the start. The
-bottom screen shows what the level costs (file, triangles, vertex and texture memory, linear
-memory left), where a frame's time goes, and the frame rate.
-Sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
-top one shows only the game (a deviation from the PC original).
+coins, tokens and the rest, Buzz's lost lives bringing him back to the start. The HUD
+(lives, batteries and coins always up and still, the meters when they matter), the speech boxes and the token menu are on the bottom
+screen, over the results screen's picture (`data\level00\levelt1.ngn`, `bgr40`, averaged
+down to 320 × 240), so the top one shows only the game (a deviation from the PC original); SELECT + Y lays
+where a frame's time goes, the frame rate and the linear memory left over it. While the
+level loads, the bottom screen lists what it costs. Sound (NDSP) comes next.
 
 It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
 speed and memory on an Old 3DS. Azahar's timings don't stand for the hardware's.
@@ -83,12 +84,13 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | R | R1 | the next target in first person |
 | START | | exit |
 
-SELECT switches to a free camera and back, printing the view as a desktop `fix:` word. In the
+SELECT + Y shows or hides what a frame costs on the bottom screen. SELECT alone switches to a
+free camera and back; the bottom screen shows the view as a desktop `fix:` word meanwhile. In the
 free camera the circle pad moves (hold B to go faster), the D-pad turns, L/R go down and up and
 Y shows or hides the low-detail mesh set.
 
 To compare with the desktop viewer from the same place, put a `fix:x,y,z,yaw,pitch` word (as
-the viewer's F7 or the 3DS's SELECT prints it) in `sd:/3ds/ts2/camera.txt`: the 3DS starts
+the viewer's F7 prints it, or the 3DS's free camera shows it) in `sd:/3ds/ts2/camera.txt`: the 3DS starts
 there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:..."` renders the same view.
 
 ## Level 1, measured (Azahar 2127.1)

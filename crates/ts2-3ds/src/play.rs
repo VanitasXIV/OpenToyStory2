@@ -196,6 +196,89 @@ pub fn after_creatures(play: &mut Play, ticks: u32, camera: [f32; 3], start: Opt
     pressed.jump_blocked |= out.block_jump;
 }
 
+/// The numbers the HUD shows, as the desktop gathers them (none without Buzz).
+pub fn hud_status(play: &Play) -> Option<ts2::hud::Status> {
+    let p = play.player.as_ref()?;
+    let script = play.script.as_ref();
+    let creatures = play.creatures.as_ref();
+    // 0x830D4C: a timed challenge's collected count.
+    let collected = script.zip(play.pickups.as_ref()).and_then(|(l, pk)| {
+        (l.race == 2 && l.laps >= 100 && pk.items.iter().any(|i| i.kind == ts2::pickups::Kind::Collectable)).then_some(pk.collectables)
+    });
+    Some(ts2::hud::Status {
+        lives: p.lives,
+        health: p.health,
+        coins: play.pickups.as_ref().map_or(0, |pk| pk.coins),
+        spin_charge: p.charge,
+        laser: p.laser,
+        laser_charge: p.laser_charge,
+        power: p.power,
+        discs: p.disc_ammo,
+        hooks: p.hook_ammo,
+        sheep: creatures.map_or(0, |c| c.sheep),
+        race: script.map_or(0, |l| l.race),
+        laps: script.map_or(0, |l| l.laps),
+        boss: script.and_then(|l| l.boss_bar).unwrap_or_else(|| creatures.map_or(0, |c| c.boss.bar)),
+        boss_on: script.is_some_and(|l| l.boss_hud),
+        collected,
+    })
+}
+
+/// A game tick's HUD: lives, batteries or coins changing show theirs (0x4A0F80, 0x4071E0),
+/// then the elements slide (0x49FC60).
+pub fn hud_tick(play: &Play, hud: &mut ts2::hud::Hud) {
+    let Some(s) = hud_status(play) else { return };
+    pin_hud(hud);
+    hud.tick(&s);
+}
+
+/// Lives, batteries and coins stay up and still: the bottom screen is there for them (the
+/// original slides them in when they change and out again).
+pub fn pin_hud(hud: &mut ts2::hud::Hud) {
+    for k in [ts2::hud::LIVES, ts2::hud::HEALTH, ts2::hud::COINS] {
+        hud.pin(k);
+    }
+}
+
+/// What the bottom screen shows of the game, as the desktop draws it over the picture: the
+/// HUD, a conversation's speech box, and the token menu (0x49FD40) with the chosen line
+/// pulsing (`frames` counts frames drawn).
+pub fn hud_quads(play: &Play, hud: &ts2::hud::Hud, sprites: &[Option<ts2::pickups::SpriteDef>], frames: u32) -> Vec<ts2::hud::Quad> {
+    let Some(status) = hud_status(play) else { return Vec::new() };
+    let mut q = hud.quads(&status, sprites);
+    if let Some(c) = play.script.as_ref().and_then(|l| l.cutscene.as_ref()) {
+        q.extend(c.dialog.quads());
+    }
+    if play.tokens.seq == 9 {
+        let pulse = {
+            let u = (frames / 2 % 64) as i32;
+            ((if u > 0x1F { 0x3F - u } else { u }) * 2 + 0x40) as u8
+        };
+        ts2::dialog::boxed(&mut q, 0x4D, 0x5B, 0x166000, 0x2D000, [0, 0, 0x80]);
+        let centred = |q: &mut Vec<ts2::hud::Quad>, y: i32, t: &str, c: [u8; 3]| ts2::dialog::text(q, (320 - 8 * t.len() as i32) / 2, y, t.as_bytes(), c);
+        centred(&mut q, 0x5E, "you have collected a token!", [0x80, 0x80, 0]);
+        let (keep, exit) = if play.tokens.choice == 0 { ([pulse; 3], [0x80; 3]) } else { ([0x80; 3], [pulse; 3]) };
+        centred(&mut q, 0x6A, "keep on playing", keep);
+        centred(&mut q, 0x72, "exit level", exit);
+        centred(&mut q, 0x7C, "jump to select", [0x80; 3]);
+    }
+    q
+}
+
+/// Lines of text in the game's font, in the middle of the bottom screen over a dark box
+/// (the 3DS's own readouts: the costs, the free camera's place).
+pub fn text_lines(q: &mut Vec<ts2::hud::Quad>, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let (top, step) = (0x58, 10);
+    let h = step * lines.len() as i32 + 6;
+    ts2::dialog::boxed(q, 8, top - 4, 0x1F0000, h << 12, [0, 0, 0x20]);
+    for (k, line) in lines.iter().enumerate() {
+        ts2::dialog::text(q, 8, top + step * k as i32, line.as_bytes(), [0x80, 0x80, 0x80]);
+    }
+}
+
 /// A box standing where Buzz's feet are, until his model is drawn: world-space triangles,
 /// each side shaded so it reads as a solid.
 pub fn marker(feet: [f32; 3]) -> Vec<crate::level::Vertex> {

@@ -5,6 +5,7 @@
 //!
 //! Controls: circle pad runs, B jumps, A stomps / spins, D-pad left/right swing the camera,
 //! touching the bottom screen puts it behind Buzz.
+//! SELECT + Y shows or hides what a frame costs over the HUD on the bottom screen.
 //! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y toggles
 //! the low-detail set) and back, printing the view as a desktop `fix:` word. START quits.
 
@@ -15,7 +16,7 @@ use citro3d::math::{AspectRatio, ClipPlanes, Matrix4, Projection};
 use citro3d::render::{ClearFlags, DepthFormat, Target};
 use citro3d::{attrib, buffer, shader, texenv, texture};
 use ctru::prelude::*;
-use ctru::services::gfx::{RawFrameBuffer, Screen};
+use ctru::services::gfx::{RawFrameBuffer, Screen, Swap};
 use level::Set;
 use ts2::scene::Blend;
 
@@ -31,7 +32,9 @@ fn main() {
     let apt = Apt::new().expect("APT");
     let mut hid = Hid::new().expect("HID");
     let gfx = Gfx::new().expect("graphics");
-    let _console = Console::new(gfx.bottom_screen.borrow_mut());
+    // While loading, the bottom screen shows text (and why, if the game files are missing);
+    // then the HUD.
+    let console = Console::new(gfx.bottom_screen.borrow_mut());
 
     println!("OpenToyStory2 for Nintendo 3DS");
     println!("loading level {LEVEL} from {GAME_DIR} ...");
@@ -240,27 +243,32 @@ fn main() {
             (d, info)
         })
         .collect();
-    let textures: Vec<Option<texture::Texture>> = level
-        .images
-        .iter()
-        .map(|img| {
-            let img = img.as_ref()?;
-            let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, texture::ColorFormat::Rgba8)).ok()?;
-            t.load_image(&img.tiled, texture::Face::default()).ok()?;
-            // Nearest, as the desktop viewer samples them: linear filtering would also bleed the
-            // keyed green into the edges of cut-outs.
-            t.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
-            t.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
-            Some(t)
-        })
-        .collect();
+    let textures: Vec<Option<texture::Texture>> = level.images.iter().map(|img| upload(img.as_ref()?)).collect();
     drop(level.images);
+    // The bottom screen's background: the results screen's picture (a deviation, chosen by the
+    // owner over a plain colour).
+    let backdrop = level::results_picture(game_dir).and_then(|(img, corner)| Some((upload(&img)?, corner)));
     println!("linear memory used {:5} KB", (free_before.saturating_sub(linear_free())) / 1024);
     println!("linear memory free {:5} KB", linear_free() / 1024);
-    println!();
-    println!("circle pad run, B jump, A stomp");
-    println!("D-pad camera, SELECT free");
-    println!("camera, START quit");
+    // The bottom screen from here on: the HUD and the dialogue (a deviation: the original draws
+    // them over the game), and what a frame costs when asked, in the game's own font.
+    drop(console);
+    let mut bottom = gfx.bottom_screen.borrow_mut();
+    // The console left it in RGB565; the top screen's format, so colours clear the same way.
+    bottom.set_framebuffer_format(ctru::services::gspgpu::FramebufferFormat::Bgr8);
+    bottom.set_double_buffering(true);
+    let RawFrameBuffer { width: bottom_w, height: bottom_h, .. } = bottom.raw_framebuffer();
+    let mut bottom_target = instance.render_target(bottom_w, bottom_h, bottom, None).expect("bottom render target");
+    // The HUD's screen: x and y from 0 to 1, y down.
+    let hud_projection: Matrix4 = Projection::orthographic(0.0..1.0, 1.0..0.0, ClipPlanes { near: -1.0, far: 1.0 }).into();
+    let mut hud = ts2::hud::Hud::default();
+    hud.level_start();
+    play::pin_hud(&mut hud);
+    let mut hud_frames = 0u32;
+    let mut show_costs = false;
+    // SELECT with Y pressed meanwhile is the costs' switch, not the free camera's.
+    let mut select_combo = false;
+    let mut cost_lines: Vec<String> = Vec::new();
 
     let textured = texenv::TexEnv::new()
         .src(texenv::Mode::BOTH, texenv::Source::Texture0, Some(texenv::Source::PrimaryColor), None)
@@ -309,7 +317,8 @@ fn main() {
     while apt.main_loop() {
         hid.scan_input();
         let held = hid.keys_held();
-        let down = hid.keys_down();
+        let mut down = hid.keys_down();
+        let up = hid.keys_up();
         // Game time: a long stall (loading, the HOME menu) doesn't run a burst of ticks.
         let dt = frame_start.elapsed().as_secs_f32().min(0.1);
         frame_start = std::time::Instant::now();
@@ -321,9 +330,16 @@ fn main() {
             cost[k] += t.elapsed().as_secs_f32() * 1000.0;
             *t = std::time::Instant::now();
         };
-        if down.contains(KeyPad::SELECT) && game.player.is_some() {
-            free = !free;
-            print!("\x1b[26;1Hfix:{:.2},{:.2},{:.2},{:.3},{:.3}      ", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch);
+        if held.contains(KeyPad::SELECT) && down.contains(KeyPad::Y) {
+            show_costs = !show_costs;
+            select_combo = true;
+            down.remove(KeyPad::Y);
+        }
+        if up.contains(KeyPad::SELECT) {
+            if !select_combo && game.player.is_some() {
+                free = !free;
+            }
+            select_combo = false;
         }
         if free {
             if down.contains(KeyPad::Y) {
@@ -351,7 +367,7 @@ fn main() {
             let f = cam.forward();
             game.shots_frame(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), glam29::Vec3::new(f.x, -f.y, -f.z), None, false);
             // Each tick: particles, rain, rewards, pickups put out, the beams' lives.
-            game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |_| {});
+            game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |p| play::hud_tick(p, &mut hud));
             // The creatures near the camera and the level script, then the pickups and the rest.
             let cam_game = ts2::view::world_to_game(cam.pos);
             let mut out = Vec::new();
@@ -510,6 +526,28 @@ fn main() {
                 }
             }
         }
+        // The bottom screen: the HUD, a conversation's speech box, the token menu, and the costs.
+        hud_frames = hud_frames.wrapping_add(1);
+        let mut quads = play::hud_quads(&game, &hud, &sprites, hud_frames);
+        let mut lines = Vec::new();
+        if free {
+            lines.push(format!("fix {:.2},{:.2},{:.2},{:.3},{:.3}", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch));
+        }
+        if show_costs {
+            lines.extend(cost_lines.iter().cloned());
+        }
+        play::text_lines(&mut quads, &lines);
+        let mut hud_draws = Vec::new();
+        // The background first, filling the screen.
+        if let Some((_, [cu, cv])) = backdrop {
+            let c = |x: f32, y: f32| level::Vertex { pos: [x, y, 0.0], uv: [x * cu, y * cv], color: [0x80, 0x80, 0x80, 0xFF] };
+            let quad = [c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 0.0), c(1.0, 1.0), c(0.0, 1.0)];
+            emit(&mut dynamic, &mut hud_draws, Set::Far, None, Blend::Opaque, quad.into_iter());
+        }
+        let texture = |slot: i16| slots.get(&slot).copied();
+        for b in ts2::hud::batches(&quads, &sprites, &texture) {
+            emit(&mut dynamic, &mut hud_draws, Set::Near, b.texture, b.blend, b.vertices.iter().map(level::hud_vertex));
+        }
         // Into this frame's block, out of the CPU's cache for the GPU to read.
         verts_built += dynamic.len();
         let (block_info, block_ptr) = &blocks[block];
@@ -520,7 +558,7 @@ fn main() {
             let _ = ctru_sys::GSPGPU_FlushDataCache(block_ptr.cast(), (dynamic.len() * std::mem::size_of::<level::Vertex>()) as u32);
         }
 
-        draw_calls += draws.len() + bb_draws.len();
+        draw_calls += draws.len() + bb_draws.len() + hud_draws.len();
         lap(3, &mut t, &mut cost);
         instance.render_frame_with(|mut frame| {
             target.clear(ClearFlags::ALL, SKY, 0);
@@ -592,6 +630,27 @@ fn main() {
                     let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, range);
                 }
             }
+            // The bottom screen, drawn in order over black, without depth.
+            bottom_target.clear(ClearFlags::COLOR, 0, 0);
+            frame.select_render_target(&bottom_target).unwrap();
+            frame.bind_program(&program);
+            frame.set_attr_info(&attrs);
+            frame.bind_vertex_uniform(projection_uniform, hud_projection);
+            frame.set_cull_face(citro3d::render::effect::CullMode::None);
+            for (set, tex, mode, range, _) in &hud_draws {
+                // The background is the one draw in the far set.
+                let bound = if *set == Set::Far { backdrop.as_ref().map(|b| &b.0) } else { tex.and_then(|t| textures.get(t)?.as_ref()) };
+                match bound {
+                    Some(t) => {
+                        frame.bind_texture(texture::Index::Texture0, t);
+                        frame.set_texenvs(&[textured]);
+                    }
+                    None => frame.set_texenvs(&[untextured]),
+                }
+                blend(*mode, Set::Near);
+                unsafe { citro3d_sys::C3D_DepthTest(false, ctru_sys::GPU_ALWAYS, ctru_sys::GPU_WRITE_COLOR) };
+                let _ = frame.draw_arrays(buffer::Primitive::Triangles, block_info, Some(range.clone()));
+            }
             frame
         });
         block ^= 1;
@@ -602,26 +661,32 @@ fn main() {
             let fps = frames as f32 / last.elapsed().as_secs_f32();
             // Buzz's feet in game units, else the free camera's place.
             let p = game.player.as_ref().filter(|_| !free).map_or(ts2::view::world_to_game(cam.pos), |b| b.pos.to_array());
-            print!("\x1b[28;1H{fps:4.1} fps  at {:6.0} {:6.0} {:6.0} ", p[0], p[1], p[2]);
             let n = frames as f32;
             let ms = cost.map(|c| c / n);
-            print!(
-                "\x1b[21;1Hms/frame  game {:5.1}  billbd {:5.1}\x1b[22;1H          models{:5.1}  fx     {:5.1}\x1b[23;1H          gpu  {:5.1}  total  {:5.1}\x1b[24;1Hticks/frame {:4.2}  draws {:4.0}\x1b[25;1Hvertices rebuilt/frame {:6.0}  ",
-                ms[0],
-                ms[1],
-                ms[2],
-                ms[3],
-                ms[4],
-                ms.iter().sum::<f32>(),
-                ticks_run as f32 / n,
-                draw_calls as f32 / n,
-                verts_built as f32 / n,
-            );
+            // Milliseconds a frame, averaged over the last two seconds.
+            cost_lines = vec![
+                format!("{fps:.1} fps  at {:.0} {:.0} {:.0}", p[0], p[1], p[2]),
+                format!("game   {:5.1}  billbd {:5.1}", ms[0], ms[1]),
+                format!("models {:5.1}  fx     {:5.1}", ms[2], ms[3]),
+                format!("gpu    {:5.1}  total  {:5.1}", ms[4], ms.iter().sum::<f32>()),
+                format!("ticks {:.2}  draws {:.0}", ticks_run as f32 / n, draw_calls as f32 / n),
+                format!("vertices rebuilt {:.0}", verts_built as f32 / n),
+                format!("linear memory free {} kb", linear_free() / 1024),
+            ];
             (cost, ticks_run, verts_built, draw_calls) = ([0.0; 5], 0, 0, 0);
-            let _ = std::io::Write::flush(&mut std::io::stdout());
             (frames, last) = (0, std::time::Instant::now());
         }
     }
+}
+
+/// A texture for the GPU, sampled nearest, as the desktop viewer samples them: linear filtering
+/// would also bleed the keyed green into the edges of cut-outs.
+fn upload(img: &level::Image) -> Option<texture::Texture> {
+    let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, texture::ColorFormat::Rgba8)).ok()?;
+    t.load_image(&img.tiled, texture::Face::default()).ok()?;
+    t.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
+    t.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
+    Some(t)
 }
 
 /// The detail level the special objects are culled at (`view::DETAIL`'s row; the desktop's

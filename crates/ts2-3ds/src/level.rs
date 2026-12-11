@@ -161,6 +161,47 @@ pub fn vertices(b: &Batch) -> Vec<Vertex> {
     b.vertices.iter().map(vertex).collect()
 }
 
+/// The bottom screen's size, in pixels.
+pub const BOTTOM: [usize; 2] = [320, 240];
+
+/// The results screen's picture (scene 0's variant 1 over picture 0, which is `bgr40`, 800 ×
+/// 600), averaged down to the bottom screen's 320 × 240 in the corner of a 512 × 256 texture,
+/// and the texture coordinates of the picture's far corner. The file is read for it and let go.
+pub fn results_picture(game: &Path) -> Option<(Image, [f32; 2])> {
+    let (ngn, _) = read(&ts2::campaign::variant_path(game, 0, 1)).ok()?;
+    let t = ngn.textures.iter().find(|t| t.name.eq_ignore_ascii_case("bgr40"))?;
+    let img = ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY))?;
+    let (iw, ih) = (img.width as usize, img.height as usize);
+    let ([w, h], [tw, th]) = (BOTTOM, [512, 256]);
+    if iw < w || ih < h {
+        return None;
+    }
+    let mut rgba = vec![0u8; tw * th * 4];
+    for y in 0..h {
+        let (y0, y1) = (y * ih / h, (y + 1) * ih / h);
+        for x in 0..w {
+            let (x0, x1) = (x * iw / w, (x + 1) * iw / w);
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let s = (sy * iw + sx) * 4;
+                    (0..4).for_each(|k| sum[k] += img.rgba[s + k] as u32);
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            let o = (y * tw + x) * 4;
+            (0..4).for_each(|k| rgba[o + k] = (sum[k] / n) as u8);
+        }
+    }
+    Some((Image { width: tw as u16, height: th as u16, tiled: tiled(&rgba, tw, th) }, [w as f32 / tw as f32, h as f32 / th as f32]))
+}
+
+/// A HUD vertex (`ts2::hud::batches`: x and y from 0 to 1 of the screen) as the shader reads
+/// it, for the bottom screen's projection.
+pub fn hud_vertex(v: &ts2::scene::GpuVertex) -> Vertex {
+    Vertex { pos: v.pos, uv: v.uv, color: [v.color[1], v.color[2], v.color[3], v.color[0]] }
+}
+
 /// An engine vertex as the shader reads it.
 pub fn vertex(v: &ts2::scene::GpuVertex) -> Vertex {
     Vertex {
@@ -187,20 +228,31 @@ fn tile(img: &ts2::bmp::Image) -> Option<Image> {
     if iw == 0 || ih == 0 {
         return None;
     }
-    let mut tiled = vec![0u8; w * h * 4];
+    let mut rgba = vec![0u8; w * h * 4];
     for y in 0..h {
         let sy = y * ih / h;
+        for x in 0..w {
+            let s = (sy * iw + x * iw / w) * 4;
+            rgba[(y * w + x) * 4..][..4].copy_from_slice(&img.rgba[s..s + 4]);
+        }
+    }
+    Some(Image { width: w as u16, height: h as u16, tiled: tiled(&rgba, w, h) })
+}
+
+/// RGBA texels (`w` × `h`, powers of two, rows top down) in the GPU's tiled order.
+fn tiled(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut tiled = vec![0u8; w * h * 4];
+    for y in 0..h {
         // Row 0 in memory is the bottom of the picture.
         let fy = h - 1 - y;
         for x in 0..w {
-            let sx = x * iw / w;
-            let s = (sy * iw + sx) * 4;
-            let [r, g, b, a] = [img.rgba[s], img.rgba[s + 1], img.rgba[s + 2], img.rgba[s + 3]];
+            let s = (y * w + x) * 4;
+            let [r, g, b, a] = [rgba[s], rgba[s + 1], rgba[s + 2], rgba[s + 3]];
             let o = (((fy / 8) * (w / 8) + x / 8) * 64 + morton(x % 8, fy % 8)) * 4;
             tiled[o..o + 4].copy_from_slice(&[a, b, g, r]);
         }
     }
-    Some(Image { width: w as u16, height: h as u16, tiled })
+    tiled
 }
 
 /// Position of texel (x, y) inside an 8×8 tile: the bits of x and y interleaved, x lowest.

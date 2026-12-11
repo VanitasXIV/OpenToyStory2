@@ -112,6 +112,13 @@ impl Hud {
         self.timer[k] = self.timer[k].max(ticks);
     }
 
+    /// Keeps element `k` up and in place for good (a timer from 1000 up never runs down), for a
+    /// screen of its own such as the 3DS's bottom one.
+    pub fn pin(&mut self, k: usize) {
+        self.timer[k] = 1000;
+        self.slide[k] = 0x400;
+    }
+
     /// Level start (0x414720): lives, batteries and coins up, already in place.
     pub fn level_start(&mut self) {
         *self = Hud::default();
