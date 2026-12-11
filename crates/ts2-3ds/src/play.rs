@@ -21,6 +21,14 @@ pub fn load(path: &std::path::Path, ngn: &Ngn, exe: Option<&Exe>, number: usize)
     // No render batches: every main level has its terrain file, which collision comes from.
     let (mut play, more) = Play::load(ts2::play::Sources { ngn, path, exe, spawns: &spawns, render: &[], scenes: &[], solids: &[], homes: &homes });
     notes.extend(more);
+    // As the original (0x4086F0), creatures far from the camera stand still, all of them in play
+    // only in level 6: the Old 3DS can't think for the whole level each tick, as the desktop
+    // does. They stay in play twice the original's reach away, and only those are drawn, so a
+    // frozen one is never seen (the original's short view hid them).
+    if let Some(c) = play.creatures.as_mut() {
+        c.always_active = number == 6;
+        c.reach_eighths = 16;
+    }
     match exe.and_then(|e| e.player_start(number).ok()) {
         Some(s) => {
             let feet = play.world.start_floor(glam29::Vec3::from(s.pos));

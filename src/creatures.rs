@@ -258,6 +258,9 @@ pub struct Creatures {
     pub racing: bool,
     /// Every creature is in play wherever the camera is (level 6, 0x4086F0).
     pub always_active: bool,
+    /// Deviation (3DS): how far from the camera creatures stay in play, in eighths of the
+    /// original's reach (8: as the original). Sounds keep the original's reach.
+    pub reach_eighths: i32,
     /// The Tin Man fight.
     pub boss: Boss,
     /// Hits routines dealt to other slots this tick (slot, angle, kind), applied after.
@@ -401,6 +404,7 @@ impl Creatures {
             sheep: 0,
             racing: false,
             always_active: false,
+            reach_eighths: 8,
             boss: Boss::default(),
             pending_hits: Vec::new(),
             buzz: [0; 3],
@@ -775,7 +779,8 @@ impl Creatures {
             // Health 0xCA (racing) keeps it in play wherever the camera is, and in level 6
             // (the boss arena) everything is always in play.
             let d2 = if self.always_active || c.health == 0xCA { 10 } else { d2 };
-            if (c.flags & 1 == 0 && d2 >= near * near) || c.flags & 0x2000 != 0 {
+            let reach = near * self.reach_eighths / 8;
+            if (c.flags & 1 == 0 && d2 >= reach * reach) || c.flags & 0x2000 != 0 {
                 self.slots[i] = c;
                 continue;
             }

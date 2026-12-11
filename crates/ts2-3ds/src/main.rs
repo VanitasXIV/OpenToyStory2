@@ -312,6 +312,8 @@ fn main() {
     // the GPU (drawing, then waiting for the screen); and the game ticks, rebuilt vertices
     // and draws.
     let mut cost = [0f32; 5];
+    // The game's time split: Buzz and the camera, shots, effects, creatures and script, the rest.
+    let mut parts = [0f32; 5];
     let (mut ticks_run, mut verts_built, mut draw_calls) = (0u32, 0usize, 0usize);
 
     while apt.main_loop() {
@@ -349,6 +351,11 @@ fn main() {
         } else {
             // As the desktop runs them: Buzz's ticks, first person in place of the follow
             // camera, then his shots, which hit before the creatures move.
+            let mut pt = std::time::Instant::now();
+            let mut part = |k: usize, pt: &mut std::time::Instant| {
+                parts[k] += pt.elapsed().as_secs_f32() * 1000.0;
+                *pt = std::time::Instant::now();
+            };
             let circle = hid.circlepad_position();
             let (input, camera) = play::input(&game, held, down, circle, &mut pressed);
             let frame = game.buzz_frame(input, dt, camera);
@@ -364,10 +371,13 @@ fn main() {
                     cam = ts2::view::follow_view(c);
                 }
             }
+            part(0, &mut pt);
             let f = cam.forward();
             game.shots_frame(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), glam29::Vec3::new(f.x, -f.y, -f.z), None, false);
+            part(1, &mut pt);
             // Each tick: particles, rain, rewards, pickups put out, the beams' lives.
             game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |p| play::hud_tick(p, &mut hud));
+            part(2, &mut pt);
             // The creatures near the camera and the level script, then the pickups and the rest.
             let cam_game = ts2::view::world_to_game(cam.pos);
             let mut out = Vec::new();
@@ -386,7 +396,9 @@ fn main() {
                     }
                 }
             }
+            part(3, &mut pt);
             play::after_creatures(&mut game, frame.ticks, cam_game, start, &lamps, &mut pressed);
+            part(4, &mut pt);
             // A conversation or a look at something: the script's camera.
             if let Some(c) = ts2::view::scene_camera(game.script.as_deref()) {
                 cam = c;
@@ -473,7 +485,8 @@ fn main() {
         // The creatures as their scripts move and animate them, near the camera, as the desktop
         // draws them (without blending between ticks).
         if let Some(cr) = &game.creatures {
-            for c in cr.slots.iter().filter(|c| c.id != 0 && c.health > 0) {
+            // Only those in play: the rest stand still, out of reach of the camera.
+            for c in cr.slots.iter().filter(|c| c.id != 0 && c.health > 0 && c.active) {
                 let Some(k) = creature_models.iter().position(|m| m.id == c.id as usize) else { continue };
                 let (m, ranges) = (&creature_models[k], &creature_draws[k]);
                 let pos = c.pos.map(|v| v as f32 / 32.0);
@@ -663,17 +676,20 @@ fn main() {
             let p = game.player.as_ref().filter(|_| !free).map_or(ts2::view::world_to_game(cam.pos), |b| b.pos.to_array());
             let n = frames as f32;
             let ms = cost.map(|c| c / n);
+            let pm = parts.map(|c| c / n);
             // Milliseconds a frame, averaged over the last two seconds.
             cost_lines = vec![
                 format!("{fps:.1} fps  at {:.0} {:.0} {:.0}", p[0], p[1], p[2]),
                 format!("game   {:5.1}  billbd {:5.1}", ms[0], ms[1]),
+                format!(" buzz {:.1} shot {:.1} fx {:.1}", pm[0], pm[1], pm[2]),
+                format!(" creatures {:.1} rest {:.1}", pm[3], pm[4]),
                 format!("models {:5.1}  fx     {:5.1}", ms[2], ms[3]),
                 format!("gpu    {:5.1}  total  {:5.1}", ms[4], ms.iter().sum::<f32>()),
                 format!("ticks {:.2}  draws {:.0}", ticks_run as f32 / n, draw_calls as f32 / n),
                 format!("vertices rebuilt {:.0}", verts_built as f32 / n),
                 format!("linear memory free {} kb", linear_free() / 1024),
             ];
-            (cost, ticks_run, verts_built, draw_calls) = ([0.0; 5], 0, 0, 0);
+            (cost, parts, ticks_run, verts_built, draw_calls) = ([0.0; 5], [0.0; 5], 0, 0, 0);
             (frames, last) = (0, std::time::Instant::now());
         }
     }
