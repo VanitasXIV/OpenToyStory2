@@ -531,18 +531,16 @@ impl World {
     }
 
     /// Candidate triangles near the box `lo..hi`: grid cells plus enabled always-checked ones.
-    fn candidates(&self, lo: Vec3, hi: Vec3) -> Vec<Tri> {
-        let mut out: Vec<Tri> = self
+    /// Read in place, without building a list (collision asks several times a tick).
+    fn candidates(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = Tri> + '_ {
+        let grid = self
             .near_box(lo, hi)
-            .into_iter()
             .map(|i| self.tris[i as usize])
-            .filter(|t| t.obj == NO_OBJECT || self.objects.get(t.obj as usize).is_none_or(|o| o.enabled.get()))
-            .collect();
-        out.extend(self.always_tris().filter(|t| {
+            .filter(|t| t.obj == NO_OBJECT || self.objects.get(t.obj as usize).is_none_or(|o| o.enabled.get()));
+        grid.chain(self.always_tris().filter(move |t| {
             let (tl, th) = (t.a.min(t.b).min(t.c), t.a.max(t.b).max(t.c));
             !(th.cmplt(lo).any() || tl.cmpgt(hi).any())
-        }));
-        out
+        }))
     }
 
     /// For tests: makes every face solid from its front only, as the original's data is.
@@ -611,18 +609,19 @@ impl World {
         World { tris, grid, lo, hi, objects: Vec::new(), always: Vec::new(), rooms: Vec::new(), mover_home: Vec::new(), lowest: hi.y, bounds: Vec::new(), hold: Default::default(), hold_all: Default::default(), shake: Default::default() }
     }
 
-    /// Triangles whose grid cells overlap the box around `lo..hi` (x/z).
-    fn near_box(&self, lo: Vec3, hi: Vec3) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for cx in cell(lo.x)..=cell(hi.x) {
-            for cz in cell(lo.z)..=cell(hi.z) {
-                if let Some(v) = self.grid.get(&(cx, cz)) {
-                    out.extend(v.iter().copied().filter(|i| seen.insert(*i)));
-                }
-            }
-        }
-        out
+    /// Triangles whose grid cells overlap the box around `lo..hi` (x/z), each once: cell by
+    /// cell (x, then z), in each cell's order. A triangle is in every cell its own box covers
+    /// (`build`, `add_solids`), so it is new only in the first of those this walk reaches.
+    fn near_box(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = u32> + '_ {
+        let (x0, x1, z0, z1) = (cell(lo.x), cell(hi.x), cell(lo.z), cell(hi.z));
+        (x0..=x1).flat_map(move |cx| (z0..=z1).map(move |cz| (cx, cz))).flat_map(move |(cx, cz)| {
+            let list = self.grid.get(&(cx, cz)).map_or(&[][..], |v| &v[..]);
+            list.iter().copied().filter(move |&i| {
+                let t = &self.tris[i as usize];
+                let tlo = t.a.min(t.b).min(t.c);
+                cx == cell(tlo.x).max(x0) && cz == cell(tlo.z).max(z0)
+            })
+        })
     }
 
     /// Height (y, game space) of the nearest floor at or below `from_y` under (x, z): the
@@ -3636,6 +3635,44 @@ impl Player {
 mod tests {
     use super::*;
     use crate::scene::{Batch, GpuVertex};
+
+    /// `near_box` walks the grid in place: the same triangles, in the same order, as
+    /// collecting the cells and dropping repeats with a set (how it was written before).
+    #[test]
+    fn near_box_matches_collecting_with_a_set() {
+        // A small fixed generator: triangles from a few units up to several cells wide, some
+        // at negative coordinates (cells below zero).
+        let mut seed = 0x1234_5678u32;
+        let mut next = |lo: f32, hi: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            lo + (hi - lo) * (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut tris = Vec::new();
+        for _ in 0..600 {
+            let a = Vec3::new(next(-6000.0, 6000.0), next(-500.0, 500.0), next(-6000.0, 6000.0));
+            let size = if next(0.0, 1.0) < 0.2 { 4000.0 } else { 300.0 };
+            let b = a + Vec3::new(next(-size, size), next(-50.0, 50.0), next(-size, size));
+            let c = a + Vec3::new(next(-size, size), next(-50.0, 50.0), next(-size, size));
+            tris.push([a, b, c]);
+        }
+        let world = World::from_triangles(tris);
+        for _ in 0..400 {
+            let p = Vec3::new(next(-7000.0, 7000.0), 0.0, next(-7000.0, 7000.0));
+            let r = Vec3::new(next(0.0, 3000.0), 100.0, next(0.0, 3000.0));
+            let (lo, hi) = (p - r, p + r);
+            let mut want = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for cx in cell(lo.x)..=cell(hi.x) {
+                for cz in cell(lo.z)..=cell(hi.z) {
+                    if let Some(v) = world.grid.get(&(cx, cz)) {
+                        want.extend(v.iter().copied().filter(|i| seen.insert(*i)));
+                    }
+                }
+            }
+            let got: Vec<u32> = world.near_box(lo, hi).collect();
+            assert_eq!(got, want, "box {lo:?}..{hi:?}");
+        }
+    }
 
     #[test]
     fn tilted_mover_matches_rendered_special_rotation() {
