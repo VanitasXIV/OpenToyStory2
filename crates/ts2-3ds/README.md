@@ -75,8 +75,8 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | D-pad left / right | L2 / R2 | swing the camera |
 | Touch the bottom screen | camera button | camera behind Buzz |
 | Y | Square | laser: tap to fire, hold to charge |
-| R | L1 | first person, in and out; the circle pad aims |
-| L | R1 | the next target in first person |
+| L | L1 | first person, in and out; the circle pad aims |
+| R | R1 | the next target in first person |
 | START | | exit |
 
 SELECT switches to a free camera and back, printing the view as a desktop `fix:` word. In the

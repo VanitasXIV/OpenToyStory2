@@ -38,9 +38,9 @@ pub struct Pressed {
     jump: bool,
     stomp: bool,
     fire: bool,
-    /// R (L1 there): into first person, or out of it.
+    /// L (L1 there): into first person, or out of it.
     look: bool,
-    /// L (R1 there): the next target in first person.
+    /// R (R1 there): the next target in first person.
     target: bool,
 }
 
@@ -52,15 +52,15 @@ fn stick((x, y): (i16, i16)) -> [i32; 2] {
 
 /// The console's buttons as the PlayStation pad the original reads (the Old 3DS has fewer):
 /// B is Cross (jump), A is Circle (stomp / spin), Y is Square (the laser: tap to fire, hold to
-/// charge), R is L1 (first person, in and out), L is R1 (the next target in first person), the
+/// charge), L is L1 (first person, in and out), R is R1 (the next target in first person), the
 /// circle pad is the stick (it aims in first person). The d-pad's left and right swing the
 /// camera (L2 / R2); touching the bottom screen is the camera button.
 pub fn input(play: &Play, held: KeyPad, down: KeyPad, circle: (i16, i16), pressed: &mut Pressed) -> (ts2::game::Input, ts2::play::CameraInput) {
     pressed.jump |= down.contains(KeyPad::B);
     pressed.stomp |= down.contains(KeyPad::A);
     pressed.fire |= down.contains(KeyPad::Y);
-    pressed.look |= down.contains(KeyPad::R);
-    pressed.target |= down.contains(KeyPad::L);
+    pressed.look |= down.contains(KeyPad::L);
+    pressed.target |= down.contains(KeyPad::R);
     let first_person = play.player.as_ref().map_or(0, |p| p.first_person);
     let to_buzz = play.orig_cam.as_ref().map_or(0, |c| c.yaw & 0xFFF);
     // The d-pad bits the original makes of the stick (0x414AF0): climbing reads them.
@@ -86,8 +86,8 @@ pub fn input(play: &Play, held: KeyPad, down: KeyPad, circle: (i16, i16), presse
     (game, ts2::play::CameraInput { follow: true, passive: false, orbit: 0, pad })
 }
 
-/// First person's pad for a frame that ran `ticks` ticks: the circle pad aims, L picks the
-/// next target, R leaves (from state 4). Presses wait for a frame with a tick.
+/// First person's pad for a frame that ran `ticks` ticks: the circle pad aims, R picks the
+/// next target, L leaves (from state 4). Presses wait for a frame with a tick.
 pub fn look_pad(play: &Play, held: KeyPad, circle: (i16, i16), ticks: u32, pressed: &mut Pressed) -> ts2::look::Pad {
     let first_person = play.player.as_ref().map_or(0, |p| p.first_person);
     let stick = stick(circle);
@@ -95,7 +95,7 @@ pub fn look_pad(play: &Play, held: KeyPad, circle: (i16, i16), ticks: u32, press
     let pad = ts2::look::Pad {
         dpad: bits,
         stick: (bits != 0).then_some(stick),
-        r1: held.contains(KeyPad::L),
+        r1: held.contains(KeyPad::R),
         r1_pressed: pressed.target && ticks > 0,
         l1_pressed: pressed.look && first_person == 4 && ticks > 0,
         mouse: [0; 2],
