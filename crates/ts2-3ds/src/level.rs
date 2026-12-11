@@ -22,7 +22,7 @@ pub struct Vertex {
 }
 
 /// The most nodes the model shader takes (its `bones` array holds three rows each).
-pub const BONES: usize = 24;
+pub const BONES: usize = 28;
 
 /// A model vertex as the model shader reads it: the position in its node's space with, in w,
 /// where the node's rows start (3 * node); the normal with, in w, 1 if lit; then as `Vertex`.

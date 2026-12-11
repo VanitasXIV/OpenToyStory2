@@ -148,6 +148,20 @@ fn add_mesh(ngn: &Ngn, out: &mut Vec<Batch>, mesh: &Mesh, place: Place, m: Optio
 /// Like `add_mesh`; with `billboards`, billboard groups go there instead of into `out`. With
 /// `sided`, only groups whose material is (`Some(true)`) or isn't two-sided go into `out`, and
 /// billboards (never culled) only in the two-sided call.
+/// Group `g`'s camera-facing sprite, turned about vertex `pivot` as placed.
+fn group_billboard(ngn: &Ngn, mesh: &Mesh, g: &crate::formats::ngn::Group, pivot: u16, place: Place, m: Option<&[[f32; 4]; 4]>) -> Billboard {
+    let corner = |k: usize| &mesh.vertices[g.indices[k] as usize];
+    Billboard {
+        pivot: place.apply(transform(m, mesh.vertices[pivot as usize].pos)),
+        corners: [1, 2, 3, 4].map(|k| corner(k).pos),
+        uv: [1, 2, 3, 4].map(|k| corner(k).uv),
+        color: [1, 2, 3, 4].map(|k| corner(k).color),
+        texture: mesh.group_texture(g).and_then(|n| texture_index(ngn, n)),
+        blend: mesh.group_blend(g),
+        upright: matches!(g.prim, crate::formats::ngn::Prim::Fan),
+    }
+}
+
 fn add_mesh_parts(ngn: &Ngn, out: &mut Vec<Batch>, mut billboards: Option<&mut Vec<Billboard>>, mesh: &Mesh, place: Place, m: Option<&[[f32; 4]; 4]>, sided: Option<bool>) {
     for g in &mesh.groups {
         let is_billboard = billboards.is_some() && g.sprite_pivot().is_some();
@@ -155,16 +169,7 @@ fn add_mesh_parts(ngn: &Ngn, out: &mut Vec<Batch>, mut billboards: Option<&mut V
             continue;
         }
         if let (Some(bb), Some(pivot)) = (billboards.as_deref_mut(), g.sprite_pivot()) {
-            let corner = |k: usize| &mesh.vertices[g.indices[k] as usize];
-            bb.push(Billboard {
-                pivot: place.apply(transform(m, mesh.vertices[pivot as usize].pos)),
-                corners: [1, 2, 3, 4].map(|k| corner(k).pos),
-                uv: [1, 2, 3, 4].map(|k| corner(k).uv),
-                color: [1, 2, 3, 4].map(|k| corner(k).color),
-                texture: mesh.group_texture(g).and_then(|n| texture_index(ngn, n)),
-                blend: mesh.group_blend(g),
-                upright: matches!(g.prim, crate::formats::ngn::Prim::Fan),
-            });
+            bb.push(group_billboard(ngn, mesh, g, pivot, place, m));
             continue;
         }
         let tex = mesh.group_texture(g).and_then(|n| texture_index(ngn, n));
@@ -272,12 +277,30 @@ pub fn special_batches(ngn: &Ngn, s: &crate::specials::Special, billboards: &mut
     if s.hidden {
         return out;
     }
-    let Some(inst) = ngn.layers.get(s.layer).and_then(|l| l.instances.get(s.instance)) else { return out };
-    let Some(mesh) = ngn.layers[s.layer].meshes.get(inst.mesh as usize) else { return out };
-    let placed = crate::formats::ngn::Instance { pos: s.pos, rot: s.angles, scale: s.scale, ..*inst };
-    let m = instance_matrix(&placed);
+    let Some((mesh, m)) = special_placed(ngn, s) else { return out };
     add_mesh_parts(ngn, &mut out, Some(billboards), mesh, Place::new(s.pos, 0.0), Some(&m), None);
     out
+}
+
+/// A special object's mesh and its matrix as it stands (its position is added after).
+fn special_placed<'a>(ngn: &'a Ngn, s: &crate::specials::Special) -> Option<(&'a Mesh, [[f32; 4]; 4])> {
+    let inst = ngn.layers.get(s.layer)?.instances.get(s.instance)?;
+    let mesh = ngn.layers[s.layer].meshes.get(inst.mesh as usize)?;
+    let placed = crate::formats::ngn::Instance { pos: s.pos, rot: s.angles, scale: s.scale, ..*inst };
+    Some((mesh, instance_matrix(&placed)))
+}
+
+/// A special object's camera-facing parts alone, as [`special_batches`] gives them.
+pub fn special_billboards(ngn: &Ngn, s: &crate::specials::Special, out: &mut Vec<Billboard>) {
+    if s.hidden {
+        return;
+    }
+    let Some((mesh, m)) = special_placed(ngn, s) else { return };
+    for g in &mesh.groups {
+        if let Some(pivot) = g.sprite_pivot() {
+            out.push(group_billboard(ngn, mesh, g, pivot, Place::new(s.pos, 0.0), Some(&m)));
+        }
+    }
 }
 
 /// One level instance, turned further by `spin` (12-bit angles added to its own, as the
@@ -521,16 +544,7 @@ impl ModelLayout {
     /// The layout of creature `c`'s visible nodes and patches.
     pub fn new(ngn: &Ngn, c: &Creature) -> ModelLayout {
         let mut draws: Vec<LayoutDraw> = Vec::new();
-        let mut push = |texture: Option<usize>, blend: Blend, tri: [LayoutVertex; 3]| {
-            let d = match draws.iter().position(|d| d.texture == texture && d.blend == blend) {
-                Some(k) => &mut draws[k],
-                None => {
-                    draws.push(LayoutDraw { texture, blend, vertices: Vec::new() });
-                    draws.last_mut().unwrap()
-                }
-            };
-            d.vertices.extend(tri);
-        };
+        let mut push = |texture: Option<usize>, blend: Blend, tri: [LayoutVertex; 3]| layout_push(&mut draws, texture, blend, tri);
         for (n, node) in c.nodes.iter().enumerate() {
             if node.hidden {
                 continue;
@@ -574,6 +588,24 @@ impl ModelLayout {
         ModelLayout { draws, nodes }
     }
 
+    /// A special object's mesh in its own space, one node (0), without its camera-facing
+    /// parts: [`special_batches`]' triangles, placed by [`SpecialLayout::rows`].
+    fn of_mesh(ngn: &Ngn, mesh: &Mesh) -> ModelLayout {
+        let mut draws: Vec<LayoutDraw> = Vec::new();
+        for g in mesh.groups.iter().filter(|g| g.sprite_pivot().is_none()) {
+            let tex = mesh.group_texture(g).and_then(|name| texture_index(ngn, name));
+            let blend = mesh.group_blend(g);
+            for t in g.triangles() {
+                let tri = t.map(|i| {
+                    let v = &mesh.vertices[i as usize];
+                    LayoutVertex { node: 0, patch: false, lit: false, pos: mesh.position(g, i), normal: [0.0; 3], uv: v.uv, color: v.color }
+                });
+                layout_push(&mut draws, tex, blend, tri);
+            }
+        }
+        ModelLayout { draws, nodes: 1 }
+    }
+
     /// How many nodes its vertices name (the length of [`ModelLayout::node_affines`]).
     pub fn nodes(&self) -> usize {
         self.nodes
@@ -589,18 +621,19 @@ impl ModelLayout {
                 *v *= scale;
             }
         }
-        let p = &place.m;
-        (0..self.nodes)
-            .map(|n| {
-                // transform(m, ·) then place.apply: row vector times m (with its translation
-                // row 3), then times the placement's rows, plus its offset.
-                let m = matrices.get(n).and_then(|m| m.as_ref()).copied().unwrap_or([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]]);
-                std::array::from_fn(|j| {
-                    let col = |i: usize| m[i][0] * p[0][j] + m[i][1] * p[1][j] + m[i][2] * p[2][j];
-                    [col(0), col(1), col(2), col(3) + place.offset[j]]
-                })
-            })
-            .collect()
+        (0..self.nodes).map(|n| affine(&place, matrices.get(n).and_then(|m| m.as_ref()))).collect()
+    }
+
+    /// As [`ModelLayout::node_affines`], placed as [`creature_batches_scaled_xyz`] places a
+    /// creature: turned by all three `angles` (radians), scaled per model axis by `scale`.
+    pub fn node_affines_turned(&self, origin: [f32; 3], angles: [f32; 3], scale: [f32; 3], matrices: &[Option<[[f32; 4]; 4]>]) -> Vec<[[f32; 4]; 3]> {
+        let mut place = Place::turned(origin, angles);
+        for (row, s) in place.m.iter_mut().zip(scale) {
+            for v in row.iter_mut() {
+                *v *= s;
+            }
+        }
+        (0..self.nodes).map(|n| affine(&place, matrices.get(n).and_then(|m| m.as_ref()))).collect()
     }
 
     /// The draws, in the order [`ModelLayout::fill`] writes their vertices.
@@ -631,6 +664,71 @@ impl ModelLayout {
                 }
                 g
             }));
+        }
+    }
+}
+
+/// Adds a triangle to the draw of its texture and blend mode (a new draw at the end if none).
+fn layout_push(draws: &mut Vec<LayoutDraw>, texture: Option<usize>, blend: Blend, tri: [LayoutVertex; 3]) {
+    let d = match draws.iter().position(|d| d.texture == texture && d.blend == blend) {
+        Some(k) => &mut draws[k],
+        None => {
+            draws.push(LayoutDraw { texture, blend, vertices: Vec::new() });
+            draws.last_mut().unwrap()
+        }
+    };
+    d.vertices.extend(tri);
+}
+
+/// `transform(m, ·)` then `place.apply` as three rows, a point's coordinate k being row k
+/// dotted with (point, 1): a row vector times m (with its translation row 3), then times
+/// the placement's rows, plus its offset.
+fn affine(place: &Place, m: Option<&[[f32; 4]; 4]>) -> [[f32; 4]; 3] {
+    let p = &place.m;
+    let m = m.copied().unwrap_or([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]]);
+    std::array::from_fn(|j| {
+        let col = |i: usize| m[i][0] * p[0][j] + m[i][1] * p[1][j] + m[i][2] * p[2][j];
+        [col(0), col(1), col(2), col(3) + place.offset[j]]
+    })
+}
+
+/// A special object laid out once, for a renderer that places it with one matrix a frame:
+/// [`special_batches`] split into what never changes (its mesh's triangles, in its own
+/// space) and what does ([`SpecialLayout::rows`], [`special_billboards`]).
+pub struct SpecialLayout {
+    /// Its triangles: one node, never lit.
+    pub model: ModelLayout,
+    /// Its mesh's box centre, own space (none for a mesh without vertices).
+    centre: Option<[f32; 3]>,
+}
+
+impl SpecialLayout {
+    /// The layout of special `s`'s mesh (none if its layer, instance or mesh is missing).
+    pub fn new(ngn: &Ngn, s: &crate::specials::Special) -> Option<SpecialLayout> {
+        let (mesh, _) = special_placed(ngn, s)?;
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for v in &mesh.vertices {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.pos[k]);
+                hi[k] = hi[k].max(v.pos[k]);
+            }
+        }
+        let centre = (lo[0] <= hi[0]).then(|| [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0));
+        Some(SpecialLayout { model: ModelLayout::of_mesh(ngn, mesh), centre })
+    }
+
+    /// Where `s` stands now, as [`ModelLayout::node_affines`]' rows for its one node.
+    pub fn rows(ngn: &Ngn, s: &crate::specials::Special) -> Option<[[f32; 4]; 3]> {
+        let (_, m) = special_placed(ngn, s)?;
+        Some(affine(&Place::new(s.pos, 0.0), Some(&m)))
+    }
+
+    /// Its centre placed by `rows`, as [`instance_centre`] finds it.
+    pub fn centre(&self, s: &crate::specials::Special, rows: &[[f32; 4]; 3]) -> [f32; 3] {
+        match self.centre {
+            // transform(m, c) then the offset, as `instance_centre` adds them.
+            Some(c) => std::array::from_fn(|k| (c[0] * rows[k][0] + c[1] * rows[k][1] + c[2] * rows[k][2]) + rows[k][3]),
+            None => s.pos,
         }
     }
 }

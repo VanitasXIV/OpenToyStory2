@@ -6,9 +6,13 @@ For now it loads level 1 from your own game files on the SD card, draws its stat
 on the top screen and runs the engine's game (`ts2::play`): Buzz runs, jumps and collides as on
 the PC, with the original's follow camera; he fires the laser and looks round in first person,
 and particles (the laser's impacts, sparks, smoke, the first-person sights) are drawn. His model
-comes from the level file, posed by his move table and lit as on the desktop. The bottom screen shows what the level
-costs (file, triangles, vertex and texture memory, linear memory left) and the frame rate.
-Special objects, creatures, pickups, sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
+comes from the level file, posed by his move table and lit as on the desktop, and the special
+objects (doors, movers, the first-person helmet and arms) stand where the game puts them. The
+level's creatures move and animate as their scripts say, and the pickups are there to take:
+coins, tokens and the rest, Buzz's lost lives bringing him back to the start. The
+bottom screen shows what the level costs (file, triangles, vertex and texture memory, linear
+memory left), where a frame's time goes, and the frame rate.
+Sound (NDSP) and the HUD come next. The HUD and dialogue will go on the bottom screen, so the
 top one shows only the game (a deviation from the PC original).
 
 It is made for the original (Old) 3DS, 3DS XL and 2DS, not aimed at the New 3DS: measure
@@ -105,13 +109,18 @@ there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:
 - The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
   sets are drawn in full.
 - Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
-- No special objects (doors, movers) or creatures yet; no room culling. A box stands in for
-  Buzz only if the level has no model for him.
-- Of the level file only Buzz's creature and the textures' names stay in memory once loaded.
-- Buzz is drawn where the last tick left him, without the desktop's blending between ticks.
+- No room culling. A box stands in for Buzz only if the level has no model for him.
+- Buzz's model, the creatures and the special objects are uploaded once and placed by the GPU
+  (the model shader, `shaders/model.pica`, up to 28 nodes a model): a frame sends only each
+  model's node matrices and each special's one matrix. A creature lit up (+0x34) is tinted
+  there too; Mr Potato Head's missing part is a node whose matrix is zero.
+- Not yet: creatures' floor shadows, the lamps' level 3 case, sound, and the token
+  sequence's menu (it runs without the front end, so play carries on). Special objects are culled by distance as on the desktop, at its default detail.
+- Of the level file only the creatures' layouts and animations, the special objects'
+  instances and meshes, and the textures' names and headers stay in memory once loaded.
+- Buzz and the creatures are drawn where the last tick left them, without the desktop's blending between ticks.
 - The laser's beam is thin and dark red: from behind Buzz he mostly hides it, as on the
-  desktop; the impact's flash shows the hit. First person shows no helmet or arms (special
-  objects).
+  desktop; the impact's flash shows the hit.
 - Particles are built on the CPU every frame, like the billboards; their sprite sheets (the
   exe's sprite table) are uploaded with the level's textures. Floor shadows aren't drawn yet.
 - Textures are resized to powers of two and sampled nearest, as on the desktop; kept at RGBA8.

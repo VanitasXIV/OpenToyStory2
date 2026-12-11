@@ -73,16 +73,71 @@ fn main() {
         let rest = ts2::scene::creature_batches_matrices(&ngn, c, [0.0; 3], 0.0, 1.0, &vec![None; c.nodes.len()]);
         extra.extend(rest.iter().filter_map(|b| b.texture));
     }
-    let level = level::build(&ngn, &extra);
+    // The level's other creatures, each laid out once with all its nodes (Mr Potato Head's parts
+    // come and go: a hidden node's rows are zero) and posed on the GPU; their textures join too.
+    let creature_models: Vec<CreatureModel> = ngn
+        .creatures
+        .iter()
+        .filter(|c| c.id != 0)
+        .filter_map(|c| {
+            let mut all = c.clone();
+            all.nodes.iter_mut().for_each(|n| n.hidden = false);
+            let layout = ts2::scene::ModelLayout::new(&ngn, &all);
+            if layout.nodes() > level::BONES {
+                println!("creature {} left out ({} nodes)", c.id, layout.nodes());
+                return None;
+            }
+            let anims = c.animations.iter().filter_map(|a| ts2::formats::anim::parse(a).ok()).collect();
+            Some(CreatureModel { id: c.id, hidden: c.nodes.iter().map(|n| n.hidden).collect(), layout, anims })
+        })
+        .collect();
+    for m in &creature_models {
+        extra.extend(m.layout.draws().iter().filter_map(|d| d.texture));
+    }
+    // The special objects (doors, movers, the first-person helmet and arms): each laid out
+    // once; their textures join too.
+    let mut at_start = ts2::specials::Specials::new(&ngn);
+    // By layer and instance: a pickup's copy (a new id) draws as its original.
+    let special_layouts: std::collections::HashMap<(usize, usize), ts2::scene::SpecialLayout> =
+        at_start.objects.values().filter_map(|s| Some(((s.layer, s.instance), ts2::scene::SpecialLayout::new(&ngn, s)?))).collect();
+    for l in special_layouts.values() {
+        extra.extend(l.model.draws().iter().filter_map(|d| d.texture));
+    }
+    let mut bb = Vec::new();
+    for s in at_start.objects.values_mut() {
+        s.hidden = false;
+        ts2::scene::special_billboards(&ngn, s, &mut bb);
+    }
+    extra.extend(bb.iter().filter_map(|b| b.texture));
+    drop(at_start);
     let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
     drop(exe);
-    // Drawing the model needs only its creature and the textures' names (their indices).
+    // The pickups' sprites (coins, the grappling hooks' marks): their textures join too.
+    for def in game.pickups.iter().flat_map(|pk| pk.sprites.iter().flatten()) {
+        let name = format!("tex{:02}", def.texture);
+        extra.extend(ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name)));
+    }
+    let level = level::build(&ngn, &extra);
+    // Where Buzz comes back after losing a life, and the lamps that light him.
+    let start = game.player.as_ref().map(|p| (p.pos, p.facing));
+    let lamps = ts2::flares::Lamps::new(LEVEL, &game.level_lists);
+    // Drawing the model needs only its creature and the textures' names (their indices); the
+    // special objects, their instances and meshes.
     let mut ngn = ngn;
     ngn.chunks = Vec::new();
     ngn.specials = Vec::new();
-    ngn.layers = Vec::new();
+    let used: std::collections::HashSet<(usize, usize)> =
+        game.specials.objects.values().filter_map(|s| ngn.layers.get(s.layer)?.instances.get(s.instance).map(|i| (s.layer, i.mesh as usize))).collect();
+    for (li, layer) in ngn.layers.iter_mut().enumerate() {
+        for (mi, mesh) in layer.meshes.iter_mut().enumerate() {
+            if !used.contains(&(li, mi)) {
+                *mesh = Default::default();
+            }
+        }
+    }
+    // Only each texture's header stays: sprites read their size from it.
     for t in &mut ngn.textures {
-        t.bmp = Vec::new();
+        t.bmp = t.bmp[..t.bmp.len().min(30)].to_vec();
     }
     let model = model.map(|ci| ngn.creatures.swap_remove(ci));
     ngn.creatures = Vec::new();
@@ -116,7 +171,8 @@ fn main() {
     let model_library = shader::Library::from_bytes(MODEL_SHADER).expect("model shader");
     let model_program = shader::Program::new(model_library.get(0).unwrap()).expect("model shader program");
     let model_uniform = |name| model_program.get_vertex_uniform(name).unwrap();
-    let (model_projection, bones_uniform, light_uniform, colour_uniform) = (model_uniform("projection"), model_uniform("bones"), model_uniform("light"), model_uniform("colour"));
+    let (model_projection, bones_uniform, light_uniform, colour_uniform, tint_uniform) =
+        (model_uniform("projection"), model_uniform("bones"), model_uniform("light"), model_uniform("colour"), model_uniform("tint"));
     let mut model_attrs = attrib::Info::new();
     model_attrs.add_loader(attrib::Register::V0, attrib::Format::Float, 4).unwrap();
     model_attrs.add_loader(attrib::Register::V1, attrib::Format::Float, 4).unwrap();
@@ -129,6 +185,49 @@ fn main() {
         (info, ranges)
     });
     let mut bones: Vec<citro3d::math::FVec4> = Vec::with_capacity(3 * level::BONES);
+    // The special objects' vertices, all in one buffer, and each one's draws in it. A level
+    // with more than a draw's range (u16) leaves the rest out.
+    let (special_info, special_draws) = {
+        let (mut all, mut by_id) = (Vec::new(), std::collections::HashMap::new());
+        for (&id, l) in &special_layouts {
+            let (v, ranges) = level::model_vertices(&l.model);
+            if all.len() + v.len() > level::MAX_DRAW {
+                println!("special {id:?} left out (too many vertices)");
+                continue;
+            }
+            let at = all.len() as u16;
+            all.extend(v);
+            by_id.insert(id, ranges.into_iter().map(|(t, b, r)| (t, b, r.start + at..r.end + at)).collect::<Vec<_>>());
+        }
+        let mut info = buffer::Info::new();
+        if !all.is_empty() {
+            info.add(buffer::Buffer::new(&all), model_attrs.permutation()).unwrap();
+        }
+        (info, by_id)
+    };
+    let mut special_bb: [Vec<ts2::scene::Billboard>; 2] = Default::default();
+    // The creatures' vertices, all in one buffer too, and each model's draws in it.
+    let (creature_info, creature_draws) = {
+        let (mut all, mut by_model) = (Vec::new(), Vec::new());
+        for m in &creature_models {
+            let (v, ranges) = level::model_vertices(&m.layout);
+            if all.len() + v.len() > level::MAX_DRAW {
+                println!("creature {} left out (too many vertices)", m.id);
+                by_model.push(Vec::new());
+                continue;
+            }
+            let at = all.len() as u16;
+            all.extend(v);
+            by_model.push(ranges.into_iter().map(|(t, b, r)| (t, b, r.start + at..r.end + at)).collect::<Vec<_>>());
+        }
+        let mut info = buffer::Info::new();
+        if !all.is_empty() {
+            info.add(buffer::Buffer::new(&all), model_attrs.permutation()).unwrap();
+        }
+        (info, by_model)
+    };
+    let mut creature_models = creature_models;
+    let mut creatures_prev = Vec::new();
 
     // GPU copies: one vertex buffer per draw, one texture per used level texture.
     let draws: Vec<(level::Draw, buffer::Info)> = level
@@ -201,7 +300,7 @@ fn main() {
     let mut block = 0;
     let mut posed: Vec<ts2::scene::GpuVertex> = Vec::new();
     // Where a frame's time goes (milliseconds, summed over the 2 s the frame rate is counted):
-    // the game's ticks, rebuilding the billboards, Buzz's model, the beams and particles, and
+    // the game's ticks, rebuilding the billboards, the models (Buzz, the creatures), the beams and particles, and
     // the GPU (drawing, then waiting for the screen); and the game ticks, rebuilt vertices
     // and draws.
     let mut cost = [0f32; 5];
@@ -253,6 +352,29 @@ fn main() {
             game.shots_frame(glam29::Vec3::from(ts2::view::world_to_game(cam.pos)), glam29::Vec3::new(f.x, -f.y, -f.z), None, false);
             // Each tick: particles, rain, rewards, pickups put out, the beams' lives.
             game.effects_frame(frame.ticks, ts2::view::world_to_game(cam.pos), ts2::boxes::angle12(f.x, -f.z), |_| {});
+            // The creatures near the camera and the level script, then the pickups and the rest.
+            let cam_game = ts2::view::world_to_game(cam.pos);
+            let mut out = Vec::new();
+            let talk = ts2::play::Talk { jump: &mut pressed.talk_jump, square: &mut pressed.talk_square };
+            game.creatures_frame(frame.ticks, cam_game, talk, &mut creatures_prev, &mut out);
+            for o in out {
+                // The level's item number, and for item 1 parts 0xB, 0xC and 0xF too.
+                if let ts2::play::Out::PotatoPart { part, hidden } = o
+                    && let Some(m) = creature_models.iter_mut().find(|m| m.id == 9)
+                {
+                    let extra: &[i32] = if part == 1 { &[0xB, 0xC, 0xF] } else { &[] };
+                    for &p in std::iter::once(&part).chain(extra) {
+                        if let Some(h) = m.hidden.get_mut(p as usize) {
+                            *h = hidden;
+                        }
+                    }
+                }
+            }
+            play::after_creatures(&mut game, frame.ticks, cam_game, start, &lamps, &mut pressed);
+            // A conversation or a look at something: the script's camera.
+            if let Some(c) = ts2::view::scene_camera(game.script.as_deref()) {
+                cam = c;
+            }
         }
 
         lap(0, &mut t, &mut cost);
@@ -265,8 +387,37 @@ fn main() {
         let up = right.cross(cam.forward());
         let to_game = |v: glam29::Vec3| [v.x, -v.y, -v.z];
         dynamic.clear();
+        bones.clear();
         let mut bb_draws = Vec::new();
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
+            for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
+                emit(&mut dynamic, &mut bb_draws, set, b.texture, b.blend, b.vertices.iter().map(level::vertex));
+            }
+        }
+        // The special objects where they stand, culled by distance as the desktop culls them
+        // (level 1 has no room culling): each one's matrix, and its camera-facing parts.
+        let eye = glam29::Vec3::from(ts2::view::world_to_game(cam.pos));
+        if let Some(pk) = &game.pickups {
+            pk.apply(&mut game.specials);
+        }
+        special_bb.iter_mut().for_each(Vec::clear);
+        for s in game.specials.objects.values() {
+            let key = (s.layer, s.instance);
+            let (Some(l), Some(ranges)) = (special_layouts.get(&key), special_draws.get(&key)) else { continue };
+            if s.hidden || !ts2::view::special_room_shown(&ngn, s, u64::MAX) {
+                continue;
+            }
+            let Some(rows) = ts2::scene::SpecialLayout::rows(&ngn, s) else { continue };
+            if !ts2::view::special_near_enough(s, l.centre(s, &rows), eye, DETAIL) {
+                continue;
+            }
+            let set = if s.layer != 0 { Set::Far } else { Set::Near };
+            let at = bones.len();
+            bones.extend(level::world_rows(&rows));
+            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (set, *tex, *mode, range.clone(), Source::Gpu { buffer: 1, rows: at, len: 3, tint: NO_TINT })));
+            ts2::scene::special_billboards(&ngn, s, &mut special_bb[(set == Set::Near) as usize]);
+        }
+        for (set, list) in [Set::Far, Set::Near].into_iter().zip(&special_bb) {
             for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
                 emit(&mut dynamic, &mut bb_draws, set, b.texture, b.blend, b.vertices.iter().map(level::vertex));
             }
@@ -285,9 +436,10 @@ fn main() {
                         let matrices = ts2::scene::layered_matrices(c.nodes.len(), layer(pose.base), layer(overlay));
                         let yaw = p.facing as f32 / 4096.0 * std::f32::consts::TAU + std::f32::consts::PI;
                         if let Some((_, ranges)) = &gpu_model {
-                            bones.clear();
+                            let at = bones.len();
                             bones.extend(layout.node_affines(p.pos.to_array(), yaw, 1.0, &matrices).iter().flat_map(level::world_rows));
-                            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), true)));
+                            let len = bones.len() - at;
+                            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 0, rows: at, len, tint: NO_TINT })));
                         } else {
                             posed.clear();
                             layout.fill(p.pos.to_array(), yaw, 1.0, &matrices, Some(&light), &mut posed);
@@ -300,6 +452,37 @@ fn main() {
                     }
                 }
                 _ => emit(&mut dynamic, &mut bb_draws, Set::Near, None, Blend::Opaque, play::marker(p.pos.to_array()).into_iter()),
+            }
+        }
+        // The creatures as their scripts move and animate them, near the camera, as the desktop
+        // draws them (without blending between ticks).
+        if let Some(cr) = &game.creatures {
+            for c in cr.slots.iter().filter(|c| c.id != 0 && c.health > 0) {
+                let Some(k) = creature_models.iter().position(|m| m.id == c.id as usize) else { continue };
+                let (m, ranges) = (&creature_models[k], &creature_draws[k]);
+                let pos = c.pos.map(|v| v as f32 / 32.0);
+                if (glam29::Vec3::from(pos) - eye).length() > 10176.0 || ranges.is_empty() {
+                    continue;
+                }
+                let anim = m.anims.get(c.anim as usize);
+                let t = anim.map_or(0.0, |a| (c.time as f32 / 65536.0).min((a.frame_count.max(1) - 1) as f32));
+                let r = |a: i32| a as f32 / 4096.0 * std::f32::consts::TAU;
+                let s = c.scale as f32 / 4096.0 * c.size;
+                let scale = [s, c.scale_y.map_or(s, |y| y as f32 / 4096.0 * c.size), s];
+                let matrices = ts2::scene::layered_matrices(m.hidden.len(), anim.map(|a| (a, t)), None);
+                let at = bones.len();
+                // Facing half a turn on, as the desktop turns them (and Buzz).
+                let angles = [r(c.angles[0]), r(c.angles[1]) + std::f32::consts::PI, r(c.angles[2])];
+                for (n, row) in m.layout.node_affines_turned(pos, angles, scale, &matrices).iter().enumerate() {
+                    match m.hidden.get(n) {
+                        Some(true) => bones.extend([citro3d::math::FVec4::new(0.0, 0.0, 0.0, 0.0); 3]),
+                        _ => bones.extend(level::world_rows(row)),
+                    }
+                }
+                let len = bones.len() - at;
+                // +0x34: lit up in the light colour (a hurt boss's flash; level 4's paint).
+                let tint = if c.lit { c.light.map(|v| v as f32 / 4096.0) } else { NO_TINT };
+                bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 2, rows: at, len, tint })));
             }
         }
         lap(2, &mut t, &mut cost);
@@ -317,6 +500,14 @@ fn main() {
             let texture = |slot: i16| slots.get(&slot).copied();
             for b in game.particles.batches(&sprites, &texture, glam29::Vec3::from(to_game(r)), glam29::Vec3::from(to_game(u))) {
                 emit(&mut dynamic, &mut bb_draws, Set::Near, b.texture, b.blend, b.vertices.iter().map(level::vertex));
+            }
+            // The pickups drawn as sprites (coins) and the grappling hooks' marks.
+            if let Some(pk) = &game.pickups {
+                let eye = eye.to_array();
+                let (r, u) = (to_game(r), to_game(u));
+                for b in pk.sprite_batches(&ngn, eye, r, u).into_iter().chain(pk.hook_batches(&ngn, &game.look.hooks, eye, r, u)) {
+                    emit(&mut dynamic, &mut bb_draws, Set::Near, b.texture, b.blend, b.vertices.iter().map(level::vertex));
+                }
             }
         }
         // Into this frame's block, out of the CPU's cache for the GPU to read.
@@ -341,30 +532,52 @@ fn main() {
             let d = light.dir;
             let (light_dir, light_colour) = (citro3d::math::FVec4::new(-d[0], d[1], d[2], 0.0), citro3d::math::FVec4::new(light.colour[0], light.colour[1], light.colour[2], 0.0));
             let mut on_model = false;
-            for set in [Set::Far, Set::Near] {
-                if set == Set::Far && !show_far {
-                    continue;
-                }
-                let scenery = draws.iter().filter(|(d, _)| d.set == set).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, false));
-                let moving = bb_draws.iter().filter(|b| b.0 == set).map(|(_, t, b, range, model)| match (model, &gpu_model) {
-                    (true, Some((info, _))) => (*t, *b, true, info, Some(range.clone()), true),
-                    _ => (*t, *b, true, block_info, Some(range.clone()), false),
+            // The node rows the model shader holds (start, length in `bones`).
+            let mut bound_rows = None;
+            let mut bound_tint: Option<[f32; 3]> = None;
+            // In each set, every opaque draw first (scenery, models, sprites), then each blended
+            // mode in turn, as the desktop orders them: blended draws test depth but don't write
+            // it, so an alpha spindle drawn before Buzz wouldn't hide him.
+            let passes = [Set::Far, Set::Near].into_iter().filter(|s| *s == Set::Near || show_far).flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
+            for (set, pass_mode) in passes {
+                let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
+                let moving = bb_draws.iter().filter(|b| b.0 == set && b.2 == pass_mode).filter_map(|(_, t, b, range, source)| match *source {
+                    Source::Moving => Some((*t, *b, true, block_info, Some(range.clone()), None)),
+                    Source::Gpu { buffer, rows, len, tint } => {
+                        let info = match buffer {
+                            0 => &gpu_model.as_ref()?.0,
+                            1 => &special_info,
+                            _ => &creature_info,
+                        };
+                        Some((*t, *b, true, info, Some(range.clone()), Some((rows, len, tint))))
+                    }
                 });
-                for (tex, mode, two_sided, info, range, model) in scenery.chain(moving) {
-                    // Switch shaders only where the model's draws begin and end.
-                    if model != on_model {
-                        on_model = model;
-                        if model {
+                for (tex, mode, two_sided, info, range, rows) in scenery.chain(moving) {
+                    // Switch shaders only where the model shader's draws begin and end.
+                    if rows.is_some() != on_model {
+                        on_model = rows.is_some();
+                        if on_model {
                             frame.bind_program(&model_program);
                             frame.set_attr_info(&model_attrs);
                             frame.bind_vertex_uniform(model_projection, mvp);
-                            frame.bind_vertex_uniform(bones_uniform, bones.as_slice());
                             frame.bind_vertex_uniform(light_uniform, light_dir);
                             frame.bind_vertex_uniform(colour_uniform, light_colour);
+                            bound_rows = None;
+                            bound_tint = None;
                         } else {
                             frame.bind_program(&program);
                             frame.set_attr_info(&attrs);
                             frame.bind_vertex_uniform(projection_uniform, mvp);
+                        }
+                    }
+                    if let Some((at, len, tint)) = rows {
+                        if bound_rows != Some((at, len)) {
+                            frame.bind_vertex_uniform(bones_uniform, &bones[at..at + len]);
+                            bound_rows = Some((at, len));
+                        }
+                        if bound_tint != Some(tint) {
+                            frame.bind_vertex_uniform(tint_uniform, citro3d::math::FVec4::new(tint[0], tint[1], tint[2], 1.0));
+                            bound_tint = Some(tint);
                         }
                     }
                     match tex.and_then(|t| textures.get(t)?.as_ref()) {
@@ -393,7 +606,7 @@ fn main() {
             let n = frames as f32;
             let ms = cost.map(|c| c / n);
             print!(
-                "\x1b[21;1Hms/frame  game {:5.1}  billbd {:5.1}\x1b[22;1H          buzz {:5.1}  fx     {:5.1}\x1b[23;1H          gpu  {:5.1}  total  {:5.1}\x1b[24;1Hticks/frame {:4.2}  draws {:4.0}\x1b[25;1Hvertices rebuilt/frame {:6.0}  ",
+                "\x1b[21;1Hms/frame  game {:5.1}  billbd {:5.1}\x1b[22;1H          models{:5.1}  fx     {:5.1}\x1b[23;1H          gpu  {:5.1}  total  {:5.1}\x1b[24;1Hticks/frame {:4.2}  draws {:4.0}\x1b[25;1Hvertices rebuilt/frame {:6.0}  ",
                 ms[0],
                 ms[1],
                 ms[2],
@@ -411,6 +624,34 @@ fn main() {
     }
 }
 
+/// The detail level the special objects are culled at (`view::DETAIL`'s row; the desktop's
+/// default).
+const DETAIL: usize = 2;
+
+/// Where a moving draw's vertices are: this frame's block, or a buffer uploaded once that the
+/// model shader places (0 the player's model, 1 the special objects, 2 the creatures) by `len`
+/// rows of `bones` from `rows`, its colour multiplied by `tint`.
+#[derive(Clone, Copy)]
+enum Source {
+    Moving,
+    Gpu { buffer: u8, rows: usize, len: usize, tint: [f32; 3] },
+}
+
+/// The order the blend modes are drawn in within a set (the desktop's).
+const BLEND_ORDER: [Blend; 4] = [Blend::Opaque, Blend::Alpha, Blend::Additive, Blend::Darken];
+
+/// A model drawn in its own colours.
+const NO_TINT: [f32; 3] = [1.0; 3];
+
+/// One of the level's creatures (not Buzz), laid out once.
+struct CreatureModel {
+    id: usize,
+    /// By node: hidden now (Mr Potato Head without a part).
+    hidden: Vec<bool>,
+    layout: ts2::scene::ModelLayout,
+    anims: Vec<ts2::formats::anim::Animation>,
+}
+
 /// The most vertices of moving geometry a frame draws (a block's length; a draw's range is u16).
 const DYNAMIC: usize = 32768;
 
@@ -419,7 +660,7 @@ const DYNAMIC: usize = 32768;
 /// overflow the block, is left out.
 fn emit(
     dynamic: &mut Vec<level::Vertex>,
-    draws: &mut Vec<(Set, Option<usize>, Blend, std::ops::Range<u16>, bool)>,
+    draws: &mut Vec<(Set, Option<usize>, Blend, std::ops::Range<u16>, Source)>,
     set: Set,
     texture: Option<usize>,
     blend: Blend,
@@ -430,7 +671,7 @@ fn emit(
         return;
     }
     dynamic.extend(vertices);
-    draws.push((set, texture, blend, start as u16..(start + n - 1) as u16, false));
+    draws.push((set, texture, blend, start as u16..(start + n - 1) as u16, Source::Moving));
 }
 
 /// Free camera: circle pad walks along the view, the D-pad turns, L and R sink and rise.

@@ -1,21 +1,23 @@
 ; A creature's model, posed on the GPU: each vertex is moved by its node's matrix and, on parts
 ; flagged lit, coloured by the level's light, as `scene::ModelLayout::fill` does on the CPU.
+; The PICA200 has 96 float uniforms: 4 + 84 + 3 here, and 5 constants.
 
 ; Uniforms
 .fvec projection[4]
 ; Three rows per node: node space to world space (scene::ModelLayout::node_affines, then
-; game_to_world), so a node's rows start at 3 * its index.
-.fvec bones[72]
+; game_to_world), so a node's rows start at 3 * its index. 28 nodes at most.
+.fvec bones[84]
 ; The way the light travels, negated, world axes; and its colour (1.0 = 0x80).
 .fvec light
 .fvec colour
+; What the colour is multiplied by, then capped at 0xFF (a creature lit up, the viewer's +0x34;
+; 1.0 otherwise).
+.fvec tint
 
 ; Constants
 .constf ones(1.0, 1.0, 1.0, 1.0)
-.constf zeros(0.0, 0.0, 0.0, 0.0)
-.constf bytes(0.00392156862, 0.00392156862, 0.00392156862, 0.00392156862) ; 1 / 255
-.constf half(0.50196078431, 0.50196078431, 0.50196078431, 0.0) ; 128 / 255
-.constf tiny(1e-10, 0.0, 0.0, 0.0)
+; x 0, y a tiny length (so a zero normal stays zero), z 128 / 255, w 1 / 255.
+.constf k(0.0, 1e-10, 0.50196078431, 0.00392156862)
 ; ModelLight::shade's ring of three white lights, negated, world axes.
 .constf ring0(0.0, 0.0, 1.0, 0.0)
 .constf ring1(-0.8660254, 0.0, -0.5, 0.0)
@@ -54,7 +56,7 @@
 	dp3 r2.y, bones[a0.x+1], innrm
 	dp3 r2.z, bones[a0.x+2], innrm
 	dp3 r3.x, r2, r2
-	add r3.x, tiny, r3.x
+	add r3.x, k.yyyy, r3.x
 	rsq r3.x, r3.x
 	mul r2.xyz, r2, r3.xxx
 
@@ -63,19 +65,21 @@
 	dp3 r4.y, ring1, r2
 	dp3 r4.z, ring2, r2
 	dp3 r4.w, light, r2
-	max r4, zeros, r4
+	max r4, k.xxxx, r4
 	add r5.x, r4.x, r4.y
 	add r5.x, r5.x, r4.z
 	mov r6, colour
 	mad r6.xyz, r4.www, r6, r5.xxx
 	min r6.xyz, ones, r6
-	mul r6.xyz, half, r6
+	mul r6.xyz, k.zzzz, r6
 
 	; Bytes 0..255 to 0..1; the texture combiner doubles the colour (0x80 = 1.0). A lit part
-	; takes the light's colour, keeping its own alpha.
-	mul r7, bytes, inclr
+	; takes the light's colour, keeping its own alpha; then the tint, capped at 0xFF.
+	mul r7, k.wwww, inclr
 	add r6.xyz, r6, -r7
 	mad r7.xyz, innrm.www, r6, r7
+	mul r7.xyz, tint, r7
+	min r7.xyz, ones, r7
 	mov outclr, r7
 
 	end

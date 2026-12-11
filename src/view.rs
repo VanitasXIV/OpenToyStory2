@@ -219,9 +219,22 @@ pub fn special_in_view(ngn: &ngn::Ngn, s: &crate::specials::Special, rooms: u64,
     }
     let Some(mesh) = ngn.layers[s.layer].meshes.get(inst.mesh as usize) else { return true };
     let placed = ngn::Instance { pos: s.pos, rot: s.angles, scale: s.scale, ..*inst };
-    let d2 = Vec3::from(scene::instance_centre(mesh, &placed)).distance_squared(eye);
+    special_near_enough(s, scene::instance_centre(mesh, &placed), eye, detail)
+}
+
+/// As [`special_in_view`], with the special's centre already placed (`SpecialLayout::centre`)
+/// and its room already accepted: its layer's distance test.
+pub fn special_near_enough(s: &crate::specials::Special, centre: [f32; 3], eye: Vec3, detail: usize) -> bool {
+    let d2 = Vec3::from(centre).distance_squared(eye);
     let (_, near, far) = DETAIL[detail];
     if s.layer == 0 { d2 < near * near } else { d2 > far * far }
+}
+
+/// A special's room (instance flags & 0xFF): whether `rooms` lets it be drawn.
+pub fn special_room_shown(ngn: &ngn::Ngn, s: &crate::specials::Special, rooms: u64) -> bool {
+    let Some(inst) = ngn.layers.get(s.layer).and_then(|l| l.instances.get(s.instance)) else { return true };
+    let room = inst.flags & 0xFF;
+    room >= 64 || rooms & (1 << room) != 0
 }
 
 /// The camera a script's look-at scene (0x4020F0) or conversation holds, if one is on.

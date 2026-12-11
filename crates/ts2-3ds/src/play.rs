@@ -42,6 +42,11 @@ pub struct Pressed {
     look: bool,
     /// R (R1 there): the next target in first person.
     target: bool,
+    /// B and Y in a conversation, for the speech box (the script reads them on its next tick).
+    pub talk_jump: bool,
+    pub talk_square: bool,
+    /// B used on the speech box: Buzz doesn't jump with it until it's let go.
+    jump_blocked: bool,
 }
 
 /// The circle pad as the original's stick: ±0x8000, right and up positive. Its rim reads
@@ -61,17 +66,29 @@ pub fn input(play: &Play, held: KeyPad, down: KeyPad, circle: (i16, i16), presse
     pressed.fire |= down.contains(KeyPad::Y);
     pressed.look |= down.contains(KeyPad::L);
     pressed.target |= down.contains(KeyPad::R);
+    // In a conversation Buzz stands still; B and Y go to the speech box.
+    let talking = play.script.as_ref().is_some_and(|l| l.cutscene.is_some() || l.look.is_some());
+    if talking {
+        pressed.talk_jump |= std::mem::take(&mut pressed.jump);
+        pressed.talk_square |= std::mem::take(&mut pressed.fire);
+        pressed.stomp = false;
+        pressed.jump_blocked = true;
+    }
+    if !held.contains(KeyPad::B) {
+        pressed.jump_blocked = false;
+    }
+    let free = !talking && !pressed.jump_blocked;
     let first_person = play.player.as_ref().map_or(0, |p| p.first_person);
     let to_buzz = play.orig_cam.as_ref().map_or(0, |c| c.yaw & 0xFFF);
     // The d-pad bits the original makes of the stick (0x414AF0): climbing reads them.
     let stick = stick(circle);
     let dpad = ts2::game::stick_bits(stick);
     let game = ts2::game::Input {
-        move_xz: ts2::game::move_input(stick, 0, to_buzz),
-        jump: std::mem::take(&mut pressed.jump),
-        jump_held: held.contains(KeyPad::B),
+        move_xz: if talking { [0.0; 2] } else { ts2::game::move_input(stick, 0, to_buzz) },
+        jump: std::mem::take(&mut pressed.jump) && free,
+        jump_held: free && held.contains(KeyPad::B),
         stomp: std::mem::take(&mut pressed.stomp),
-        stomp_held: held.contains(KeyPad::A),
+        stomp_held: !talking && held.contains(KeyPad::A),
         fire: std::mem::take(&mut pressed.fire),
         fire_held: held.contains(KeyPad::Y),
         look: first_person == 0 && pressed.look,
@@ -105,6 +122,78 @@ pub fn look_pad(play: &Play, held: KeyPad, circle: (i16, i16), ticks: u32, press
         pressed.target = false;
     }
     pad
+}
+
+/// What the desktop runs after the creatures' ticks, without sound: a lost life (back at
+/// `start`; no game over without the front end), the light on Buzz and what feeds it, the
+/// particles' events, the pickups he takes and the token sequence.
+pub fn after_creatures(play: &mut Play, ticks: u32, camera: [f32; 3], start: Option<(glam29::Vec3, i32)>, lamps: &ts2::flares::Lamps, pressed: &mut Pressed) {
+    let Some(player) = play.player.as_mut() else { return };
+    if player.health < 0 && player.dying == 0
+        && let Some((at, facing)) = start
+    {
+        player.respawn(at, facing);
+    }
+    if let Some(cr) = play.creatures.as_mut() {
+        for f in cr.lights.drain(..) {
+            play.lights.add(f);
+        }
+    }
+    if let Some(l) = play.script.as_mut() {
+        for f in l.lights.drain(..) {
+            play.lights.add(f);
+        }
+    }
+    let buzz = player.pos_obj();
+    let camera_obj = camera.map(|v| (v * 32.0) as i32);
+    play.lights.set_lamp(lamps.nearest(camera_obj, buzz));
+    for _ in 0..ticks {
+        play.lights.tick(buzz);
+    }
+    for ev in play.particles.events.drain(..) {
+        match ev {
+            ts2::particles::Event::Sound(..) => {}
+            ts2::particles::Event::Light(f) => play.lights.add(f),
+            ts2::particles::Event::Coin(_) => {
+                if let Some(pk) = play.pickups.as_mut() {
+                    pk.coins = (pk.coins + 1).min(99);
+                }
+            }
+            ts2::particles::Event::Hurt(at) => {
+                let b = player.pos_obj();
+                player.hurt(ts2::boxes::angle12((b[0] - at[0]) as f32, (b[2] - at[2]) as f32), 3);
+            }
+            ts2::particles::Event::HitCreature { slot, angle } => {
+                if let Some(cr) = play.creatures.as_mut() {
+                    cr.hit(slot, angle, 4);
+                }
+            }
+        }
+    }
+    let mut bursts = Vec::new();
+    for _ in 0..ticks {
+        if let Some(pk) = play.pickups.as_mut() {
+            let mut out = Vec::new();
+            ts2::collect::tick(pk, player, &mut play.particles, &mut play.script, &mut play.tokens, camera, &mut out);
+            bursts.extend(out.into_iter().filter_map(|o| match o {
+                ts2::collect::Out::Burst(at) => Some(at),
+                _ => None,
+            }));
+        }
+    }
+    // A token appearing: sixteen sparkles (0x2B) from the burst table.
+    for at in bursts {
+        let table = play.pickups.as_ref().map(|p| p.burst.clone()).unwrap_or_default();
+        for v in table {
+            let spin = play.particles.rand() as i32 - 0x80;
+            play.particles.create(at, v.map(|c| c >> 2), 0x20, 0, spin, 0x2B);
+        }
+    }
+    let boss_level = play.pickups.as_ref().is_some_and(|p| p.token_ids.is_empty());
+    let (mut jump, mut nav) = (false, 0);
+    let input = ts2::tokens::Input { jump: &mut jump, talk_jump: &mut pressed.talk_jump, menu_nav: &mut nav, camera: camera_obj, boss_level, front_end: false };
+    let out = play.tokens.run(ticks, player, &mut play.script, &mut play.orig_cam, input);
+    pressed.jump_blocked |= out.block_jump;
 }
 
 /// A box standing where Buzz's feet are, until his model is drawn: world-space triangles,
