@@ -59,11 +59,13 @@ sd:/3ds/ts2/data/level01/level.ngn
 sd:/3ds/ts2/data/level01/level.raw
 sd:/3ds/ts2/data/level01/level.dat
 sd:/3ds/ts2/data/level01/TERRAIN.ALL
+sd:/3ds/ts2/data/level00/levelt1.ngn
 ```
 
 (`toy2.exe` gives Buzz's start and moves; `TERRAIN.ALL` is what he collides with; `level.dat`
 holds the pickups, poles, ledges and boxes; `level.raw` the creatures' places; `rand.dat` the
-game's random bytes.) In Azahar the SD card is `%APPDATA%\Azahar\sdmc`.
+game's random bytes; `level00/levelt1.ngn` the bottom screen's picture, optional.) In Azahar
+the SD card is `%APPDATA%\Azahar\sdmc`.
 
 - **Emulator:** open the `.3dsx` in [Azahar](https://azahar-emu.org).
 - **3DS with homebrew (Luma3DS):** copy the `.3dsx` to `sd:/3ds/` and start it from the
