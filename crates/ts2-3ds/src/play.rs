@@ -21,6 +21,10 @@ pub fn load(path: &std::path::Path, ngn: &Ngn, exe: Option<&Exe>, number: usize)
     // No render batches: every main level has its terrain file, which collision comes from.
     let (mut play, more) = Play::load(ts2::play::Sources { ngn, path, exe, spawns: &spawns, render: &[], scenes: &[], solids: &[], homes: &homes });
     notes.extend(more);
+    // No floor shadows under coins and sprites: hanging high, they leave lone dark spots.
+    if let Some(p) = play.pickups.as_mut() {
+        p.shadows = false;
+    }
     // As the original (0x4086F0), creatures far from the camera stand still, all of them in play
     // only in level 6: the Old 3DS can't think for the whole level each tick, as the desktop
     // does. They stay in play twice the original's reach away, and only those are drawn, so a

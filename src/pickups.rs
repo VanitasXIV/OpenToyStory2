@@ -228,6 +228,8 @@ pub struct Pickups {
     appearing: Vec<(usize, i32)>,
     /// The sparkles' velocities (0x5039C4: 16 × x, y, z), object units a tick × 4.
     pub burst: Vec<[i32; 3]>,
+    /// The sprites' floor shadows are drawn (as the original; off on the 3DS, a deviation).
+    pub shadows: bool,
 }
 
 impl Pickups {
@@ -309,6 +311,7 @@ impl Pickups {
             gates: Vec::new(),
             appearing: Vec::new(),
             burst: Vec::new(),
+            shadows: true,
         };
         if let Some(exe) = exe {
             p.level_setup(level, exe);
@@ -730,7 +733,7 @@ impl Pickups {
             let _ = alpha;
             scene::sprite_blend(&mut out, Some(tex), scene::Blend::Opaque, pos, 100.0, right, up, uv, [0xFF, 0x80, 0x80, 0x80]);
             // Shadow: cell (96, 96)â€“(127, 127) of texture 31, 80 half-size, black at 0x88.
-            if let (Some(floor), Some((stex, sw, sh))) = (p.floor, texture(0x1F)) {
+            if let (true, Some(floor), Some((stex, sw, sh))) = (self.shadows, p.floor, texture(0x1F)) {
                 let uv = [[96.0 / sw, 96.0 / sh], [127.0 / sw, 127.0 / sh]];
                 scene::sprite(&mut out, Some(stex), [pos[0], floor as f32 - 10.0, pos[2]], 80.0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], uv, [0x88, 0, 0, 0]);
             }

@@ -319,7 +319,7 @@ A few things are deliberately different, mostly to fix what looked wrong when dr
 - The options' controller page has a second column for the controller's buttons (not the directions or Start, and menus keep their own). They are kept with the camera mode in `controller.txt` beside the saves.
 - The PS1 background picture is drawn behind windows and the sky (the PC version only used two colours from it).
 - Faces stored pure black in otherwise lit objects take the object's light, and fully transparent-textured glass (the kitchen jars) is drawn as green glass.
-- Coins are alpha-tested and write depth (no distance fade).
+- Coins are alpha-tested and write depth (no distance fade). On the 3DS they have no floor shadows.
 - Level 1's garage drill bits move and hurt, matched to the original by eye.
 - Pushing can start just after leaving the floor, for the sloped kitchen shelf; the push animation only plays while the box moves.
 - The pickup jingle plays its first note only.
