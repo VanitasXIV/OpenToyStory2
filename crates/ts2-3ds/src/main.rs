@@ -6,8 +6,8 @@
 //! Controls: circle pad runs, B jumps, A stomps / spins, D-pad left/right swing the camera,
 //! touching the bottom screen puts it behind Buzz.
 //! SELECT + Y shows or hides what a frame costs over the HUD on the bottom screen.
-//! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y toggles
-//! the low-detail set) and back, printing the view as a desktop `fix:` word. START quits.
+//! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y shows or
+//! hides the level's low-detail set, left out otherwise) and back, printing the view as a desktop `fix:` word. START quits.
 
 mod level;
 mod play;
@@ -289,7 +289,9 @@ fn main() {
     let mut free = fixed.is_some() || game.player.is_none();
     let mut cam = fixed.or(game.orig_cam.as_ref().map(ts2::view::follow_view)).unwrap_or(ts2::view::Camera { pos: glam29::Vec3::ZERO, yaw: 0.0, pitch: 0.0 });
     let mut pressed = play::Pressed::default();
-    let mut show_far = true;
+    // The level's low-detail set (scenery and billboards) is left out: the detailed set covers
+    // it, and the Old 3DS's GPU drew the level twice. Y in the free camera brings it back.
+    let mut show_far = false;
     let mut frames = 0u32;
     let mut last = std::time::Instant::now();
     let mut frame_start = std::time::Instant::now();
@@ -418,6 +420,9 @@ fn main() {
         bones.clear();
         let mut bb_draws = Vec::new();
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
+            if set == Set::Far && !show_far {
+                continue;
+            }
             for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
                 emit(&mut dynamic, &mut bb_draws, set, b.texture, b.blend, b.vertices.iter().map(level::vertex));
             }
@@ -589,9 +594,9 @@ fn main() {
             // In each set, every opaque draw first (scenery, models, sprites), then each blended
             // mode in turn, as the desktop orders them: blended draws test depth but don't write
             // it, so an alpha spindle drawn before Buzz wouldn't hide him.
-            let passes = [Set::Far, Set::Near].into_iter().filter(|s| *s == Set::Near || show_far).flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
+            let passes = [Set::Far, Set::Near].into_iter().flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
             for (set, pass_mode) in passes {
-                let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
+                let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode && (set == Set::Near || show_far)).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
                 let moving = bb_draws.iter().filter(|b| b.0 == set && b.2 == pass_mode).filter_map(|(_, t, b, range, source)| match *source {
                     Source::Moving => Some((*t, *b, true, block_info, Some(range.clone()), None)),
                     Source::Gpu { buffer, rows, len, tint } => {
@@ -698,7 +703,8 @@ fn main() {
 /// A texture for the GPU, sampled nearest, as the desktop viewer samples them: linear filtering
 /// would also bleed the keyed green into the edges of cut-outs.
 fn upload(img: &level::Image) -> Option<texture::Texture> {
-    let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, texture::ColorFormat::Rgba8)).ok()?;
+    let format = if img.bits16 { texture::ColorFormat::Rgba5551 } else { texture::ColorFormat::Rgba8 };
+    let mut t = texture::Texture::new(texture::TextureParameters::new_2d(img.width, img.height, format)).ok()?;
     t.load_image(&img.tiled, texture::Face::default()).ok()?;
     t.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
     t.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);

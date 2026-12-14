@@ -78,12 +78,14 @@ pub struct Draw {
     pub vertices: Vec<Vertex>,
 }
 
-/// RGBA8 texels in the GPU's tiled order (8×8 tiles, Morton order inside, rows bottom-up),
-/// each texel stored as A, B, G, R.
+/// Texels in the GPU's tiled order (8×8 tiles, Morton order inside, rows bottom-up): RGBA8,
+/// each texel stored as A, B, G, R; or with `bits16`, RGBA5551 (a little-endian u16, red in
+/// the top bits, alpha in the lowest).
 pub struct Image {
     pub width: u16,
     pub height: u16,
     pub tiled: Vec<u8>,
+    pub bits16: bool,
 }
 
 pub struct Level {
@@ -193,7 +195,7 @@ pub fn results_picture(game: &Path) -> Option<(Image, [f32; 2])> {
             (0..4).for_each(|k| rgba[o + k] = (sum[k] / n) as u8);
         }
     }
-    Some((Image { width: tw as u16, height: th as u16, tiled: tiled(&rgba, tw, th) }, [w as f32 / tw as f32, h as f32 / th as f32]))
+    Some((Image { width: tw as u16, height: th as u16, tiled: tiled(&rgba, tw, th), bits16: false }, [w as f32 / tw as f32, h as f32 / th as f32]))
 }
 
 /// A HUD vertex (`ts2::hud::batches`: x and y from 0 to 1 of the screen) as the shader reads
@@ -220,7 +222,9 @@ fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {
     }
 }
 
-/// `img` resized (nearest) to powers of two no larger than 256 and tiled for the GPU.
+/// `img` resized (nearest) to powers of two no larger than 256 and tiled for the GPU in 16 bits
+/// (RGBA5551): half the memory of RGBA8, and on the Old 3DS the GPU reads them much faster (the
+/// owner's measure: no more drops). A deviation, barely visible on its screens.
 fn tile(img: &ts2::bmp::Image) -> Option<Image> {
     let side = |n: u32| n.next_power_of_two().clamp(8, 256) as usize;
     let (w, h) = (side(img.width), side(img.height));
@@ -236,7 +240,23 @@ fn tile(img: &ts2::bmp::Image) -> Option<Image> {
             rgba[(y * w + x) * 4..][..4].copy_from_slice(&img.rgba[s..s + 4]);
         }
     }
-    Some(Image { width: w as u16, height: h as u16, tiled: tiled(&rgba, w, h) })
+    Some(Image { width: w as u16, height: h as u16, tiled: tiled16(&rgba, w, h), bits16: true })
+}
+
+/// As `tiled`, in RGBA5551: alpha is kept where it was at least half (the keyed cut-outs).
+fn tiled16(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut tiled = vec![0u8; w * h * 2];
+    for y in 0..h {
+        let fy = h - 1 - y;
+        for x in 0..w {
+            let s = (y * w + x) * 4;
+            let [r, g, b, a] = [rgba[s], rgba[s + 1], rgba[s + 2], rgba[s + 3]].map(|v| v as u16);
+            let v = (r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >= 0x80) as u16;
+            let o = (((fy / 8) * (w / 8) + x / 8) * 64 + morton(x % 8, fy % 8)) * 2;
+            tiled[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    tiled
 }
 
 /// RGBA texels (`w` × `h`, powers of two, rows top down) in the GPU's tiled order.
