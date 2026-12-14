@@ -221,6 +221,24 @@ fn turn_matrix(a: [i32; 3]) -> [[f32; 3]; 3] {
     mul(mul(rz, ry), rx)
 }
 
+/// `always`'s triangles object by object (see `World::always_runs`). The radius has a margin
+/// for rounding once the object is turned.
+fn always_runs(always: &[Tri]) -> Vec<(u16, std::ops::Range<usize>, Vec3, f32)> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < always.len() {
+        let obj = always[start].obj;
+        let end = start + always[start..].iter().take_while(|t| t.obj == obj).count();
+        let pts = always[start..end].iter().flat_map(|t| [t.a, t.b, t.c]);
+        let (lo, hi) = pts.clone().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(l, h), v| (l.min(v), h.max(v)));
+        let centre = (lo + hi) / 2.0;
+        let radius = pts.map(|v| v.distance(centre)).fold(0.0, f32::max);
+        runs.push((obj, start..end, centre, radius * 1.001 + 1.0));
+        start = end;
+    }
+    runs
+}
+
 fn turn_by(m: &[[f32; 3]; 3], p: Vec3) -> Vec3 {
     Vec3::new(p.x * m[0][0] + p.y * m[1][0] + p.z * m[2][0], p.x * m[0][1] + p.y * m[1][1] + p.z * m[2][1], p.x * m[0][2] + p.y * m[1][2] + p.z * m[2][2])
 }
@@ -253,6 +271,10 @@ pub struct World {
     /// Triangles of moving objects (type 8): kept out of the grid, as 0x489C30 keeps them out of
     /// its 5×5 grid.
     always: Vec<Tri>,
+    /// `always` object by object (each object's triangles are consecutive): the object, its
+    /// triangles' range, and a sphere around them (centre at home, radius), so a query skips an
+    /// object far from it without placing each of its triangles.
+    always_runs: Vec<(u16, std::ops::Range<usize>, Vec3, f32)>,
     /// The room map (objects flagged 0x400): floors at a quarter of the level's scale, each
     /// object's flags low byte naming its room. Not collision.
     rooms: Vec<Tri>,
@@ -320,6 +342,7 @@ impl World {
         }
         let mut w = World::build(tris);
         w.objects = objects;
+        w.always_runs = always_runs(&always);
         w.always = always;
         w.rooms = rooms;
         w.mover_home = t.objects.iter().map(|o| Vec3::from(o.pos.map(|v| v as f32))).collect();
@@ -511,22 +534,27 @@ impl World {
         self.objects.get(t.obj as usize).map(|o| o.link as i32).filter(|&l| l != 0).map(|l| l - 1)
     }
 
-    /// Enabled always-checked triangles at their current positions.
-    fn always_tris(&self) -> impl Iterator<Item = Tri> + '_ {
-        self.always.iter().filter_map(|t| {
-            let o = self.objects.get(t.obj as usize)?;
-            let off = o.offset.get();
-            if !o.enabled.get() {
-                return None;
-            }
-            let a = o.turn.get();
-            if a == [0; 3] {
-                return Some(Tri { a: t.a + off, b: t.b + off, c: t.c + off, ..*t });
-            }
-            let m = turn_matrix(a);
-            let home = self.mover_home[t.obj as usize];
-            let p = |v: Vec3| home + turn_by(&m, v - home) + off;
-            Some(Tri { a: p(t.a), b: p(t.b), c: p(t.c), n: turn_by(&m, t.n), ..*t })
+    /// Enabled always-checked triangles at their current positions, of the objects that may
+    /// reach the box `lo..hi` (callers still test each triangle's box). An object is placed
+    /// once (its turn worked out once, not for each triangle), and one whose sphere misses the
+    /// box is skipped: none of its triangles could pass that test.
+    fn always_tris(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = Tri> + '_ {
+        self.always_runs.iter().flat_map(move |(obj, range, centre, radius)| {
+            let o = self.objects.get(*obj as usize).filter(|o| o.enabled.get());
+            let off = o.map_or(Vec3::ZERO, |o| o.offset.get());
+            let a = o.map_or([0; 3], |o| o.turn.get());
+            let home = self.mover_home.get(*obj as usize).copied().unwrap_or(Vec3::ZERO);
+            let m = (a != [0; 3]).then(|| turn_matrix(a));
+            let place = move |v: Vec3| match &m {
+                None => v + off,
+                Some(m) => home + turn_by(m, v - home) + off,
+            };
+            let c = place(*centre);
+            let near = o.is_some() && !((c + *radius).cmplt(lo).any() || (c - *radius).cmpgt(hi).any());
+            self.always[if near { range.clone() } else { 0..0 }].iter().map(move |t| match &m {
+                None => Tri { a: t.a + off, b: t.b + off, c: t.c + off, ..*t },
+                Some(mm) => Tri { a: place(t.a), b: place(t.b), c: place(t.c), n: turn_by(mm, t.n), ..*t },
+            })
         })
     }
 
@@ -537,7 +565,7 @@ impl World {
             .near_box(lo, hi)
             .map(|i| self.tris[i as usize])
             .filter(|t| t.obj == NO_OBJECT || self.objects.get(t.obj as usize).is_none_or(|o| o.enabled.get()));
-        grid.chain(self.always_tris().filter(move |t| {
+        grid.chain(self.always_tris(lo, hi).filter(move |t| {
             let (tl, th) = (t.a.min(t.b).min(t.c), t.a.max(t.b).max(t.c));
             !(th.cmplt(lo).any() || tl.cmpgt(hi).any())
         }))
@@ -606,7 +634,7 @@ impl World {
                 }
             }
         }
-        World { tris, grid, lo, hi, objects: Vec::new(), always: Vec::new(), rooms: Vec::new(), mover_home: Vec::new(), lowest: hi.y, bounds: Vec::new(), hold: Default::default(), hold_all: Default::default(), shake: Default::default() }
+        World { tris, grid, lo, hi, objects: Vec::new(), always: Vec::new(), always_runs: Vec::new(), rooms: Vec::new(), mover_home: Vec::new(), lowest: hi.y, bounds: Vec::new(), hold: Default::default(), hold_all: Default::default(), shake: Default::default() }
     }
 
     /// Triangles whose grid cells overlap the box around `lo..hi` (x/z), each once: cell by
@@ -767,7 +795,7 @@ impl World {
             }
         } else {
             let (lo, hi) = (p0.min(p1) - reach, p0.max(p1) + reach);
-            for t in self.always_tris().filter(|t| !(t.a.max(t.b).max(t.c).cmplt(lo).any() || t.a.min(t.b).min(t.c).cmpgt(hi).any())) {
+            for t in self.always_tris(lo, hi).filter(|t| !(t.a.max(t.b).max(t.c).cmplt(lo).any() || t.a.min(t.b).min(t.c).cmpgt(hi).any())) {
                 earlier(&mut best, self.sweep_tri(&t, p0, d, r, reach, only, skip));
             }
             let mut seen: Vec<(i32, i32)> = Vec::with_capacity(4 * pieces);
