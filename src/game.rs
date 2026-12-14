@@ -145,7 +145,7 @@ fn double_jump_speed_high(h_obj: i32) -> i32 {
     if r < 0 { 0x74C } else { ((r as f64).sqrt() as i32).clamp(0x22A, 0x74C) }
 }
 
-const CELL: f32 = 1024.0;
+const CELL: f32 = 512.0;
 /// Floor-like contacts: normal y below this (+Y is down, so floors point to −Y). The resolver
 /// treats normals with y < −0x2000 (of 0x4000) as floors: slopes up to 60°.
 const FLOOR_NY: f32 = -0.5;
@@ -756,49 +756,40 @@ impl World {
         let p1 = p0 + d;
         let reach = Vec3::splat(r + 2.0);
         let mut best: Option<Hit> = None;
-        let mut keep = |h: Option<Hit>| {
-            if let Some(h) = h
-                && best.is_none_or(|b| h.t < b.t)
-            {
-                best = Some(h);
+        // A long ray goes piece by piece, half a cell each, through only the cells each piece
+        // crosses, rather than every cell of its whole box (a diagonal ray across a room: a
+        // few cells instead of dozens). A hit lies in the cells of the piece it falls in, so
+        // once one is found no later piece can hold an earlier one. Same hits, same test.
+        let pieces = (d.x.abs().max(d.z.abs()) / (CELL / 2.0)).ceil() as usize;
+        if pieces <= 2 {
+            for t in self.candidates(p0.min(p1) - reach, p0.max(p1) + reach) {
+                earlier(&mut best, self.sweep_tri(&t, p0, d, r, reach, only, skip));
             }
-        };
-        for t in self.candidates(p0.min(p1) - reach, p0.max(p1) + reach) {
-            if only.is_some_and(|o| o != t.obj as usize) || (skip != 0 && self.objects.get(t.obj as usize).is_some_and(|o| o.flags & skip != 0)) {
-                continue;
+        } else {
+            let (lo, hi) = (p0.min(p1) - reach, p0.max(p1) + reach);
+            for t in self.always_tris().filter(|t| !(t.a.max(t.b).max(t.c).cmplt(lo).any() || t.a.min(t.b).min(t.c).cmpgt(hi).any())) {
+                earlier(&mut best, self.sweep_tri(&t, p0, d, r, reach, only, skip));
             }
-            let mover = self.mover_of(&t);
-            let surface = self.objects.get(t.obj as usize).map(|o| o.flags as u8).filter(|&f| f != 0xFF);
-            let lo = t.a.min(t.b).min(t.c) - reach;
-            let hi = t.a.max(t.b).max(t.c) + reach;
-            if p0.max(p1).cmplt(lo).any() || p0.min(p1).cmpgt(hi).any() {
-                continue;
-            }
-            for n in if t.two_sided { [t.n, -t.n].to_vec() } else { vec![t.n] } {
-                let d0 = n.dot(p0 - t.a) - r;
-                let d1 = n.dot(p1 - t.a) - r;
-                // Faces only stop motion into their front side. A start slightly inside the
-                // face (up to PENETRATION) still counts, at t = 0, so rounding or a wall push
-                // can't let Buzz sink through a floor.
-                if d0 >= -PENETRATION && d1 < 0.0 && d1 <= d0 {
-                    let s = if d0 > 0.0 { d0 / (d0 - d1) } else { 0.0 };
-                    let q = p0 + d * s - n * (r + d0.min(0.0));
-                    if inside(q, t.a, t.b, t.c, n) {
-                        keep(Some(Hit { t: s, normal: n, depth: (-d0).max(0.0), mover, surface }));
+            let mut seen: Vec<(i32, i32)> = Vec::with_capacity(4 * pieces);
+            for k in 0..pieces {
+                let (a, b) = (p0 + d * (k as f32 / pieces as f32), p0 + d * ((k + 1) as f32 / pieces as f32));
+                let (lo, hi) = (a.min(b) - reach, a.max(b) + reach);
+                for cx in cell(lo.x)..=cell(hi.x) {
+                    for cz in cell(lo.z)..=cell(hi.z) {
+                        if seen.contains(&(cx, cz)) {
+                            continue;
+                        }
+                        seen.push((cx, cz));
+                        for &i in self.grid.get(&(cx, cz)).map_or(&[][..], |v| &v[..]) {
+                            let t = self.tris[i as usize];
+                            if t.obj == NO_OBJECT || self.objects.get(t.obj as usize).is_none_or(|o| o.enabled.get()) {
+                                earlier(&mut best, self.sweep_tri(&t, p0, d, r, reach, only, skip));
+                            }
+                        }
                     }
                 }
-                // Edges and corners only near the plane, as the original limits them.
-                let near = (d0 < 8.0 || d1 < 8.0) && (d0 >= -8.0 - r / 2.0 || d1 >= -8.0 - r / 2.0);
-                if near {
-                    // 0x4813B0 / 0x481D00 take any motion, but a contact must come from this
-                    // face's front (−0x80000 against normals of 2^14 × 2^14).
-                    let front = |h: &Hit| h.normal.dot(n) > -0x80000 as f32 / (1u32 << 28) as f32;
-                    for (e0, e1) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
-                        keep(sweep_edge(p0, d, e0, e1, r + 1.0).filter(front).map(|h| Hit { mover, surface, ..h }));
-                    }
-                    for v in [t.a, t.b, t.c] {
-                        keep(sweep_point(p0, d, v, r + 2.0).filter(front).map(|h| Hit { mover, surface, ..h }));
-                    }
+                if best.is_some_and(|h| h.t <= (k + 1) as f32 / pieces as f32) {
+                    break;
                 }
             }
         }
@@ -807,7 +798,60 @@ impl World {
             if a[0].max(b[0]) < lo.x || a[0].min(b[0]) > hi.x || a[1].max(b[1]) < lo.z || a[1].min(b[1]) > hi.z {
                 continue;
             }
-            keep(sweep_boundary(p0, d, a, b, r));
+            earlier(&mut best, sweep_boundary(p0, d, a, b, r));
+        }
+        best
+    }
+
+    /// `sweep_in`'s test of one triangle: its earliest contact with the moving sphere.
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_tri(&self, t: &Tri, p0: Vec3, d: Vec3, r: f32, reach: Vec3, only: Option<usize>, skip: u16) -> Option<Hit> {
+        let p1 = p0 + d;
+        let mut best: Option<Hit> = None;
+        let mut keep = |h: Option<Hit>| {
+            if let Some(h) = h
+                && best.is_none_or(|b| h.t < b.t)
+            {
+                best = Some(h);
+            }
+        };
+        if only.is_some_and(|o| o != t.obj as usize) || (skip != 0 && self.objects.get(t.obj as usize).is_some_and(|o| o.flags & skip != 0)) {
+            return None;
+        }
+        let mover = self.mover_of(&t);
+        let surface = self.objects.get(t.obj as usize).map(|o| o.flags as u8).filter(|&f| f != 0xFF);
+        let lo = t.a.min(t.b).min(t.c) - reach;
+        let hi = t.a.max(t.b).max(t.c) + reach;
+        if p0.max(p1).cmplt(lo).any() || p0.min(p1).cmpgt(hi).any() {
+            return None;
+        }
+        let sides = [t.n, -t.n];
+        for &n in &sides[..if t.two_sided { 2 } else { 1 }] {
+            let d0 = n.dot(p0 - t.a) - r;
+            let d1 = n.dot(p1 - t.a) - r;
+            // Faces only stop motion into their front side. A start slightly inside the
+            // face (up to PENETRATION) still counts, at t = 0, so rounding or a wall push
+            // can't let Buzz sink through a floor.
+            if d0 >= -PENETRATION && d1 < 0.0 && d1 <= d0 {
+                let s = if d0 > 0.0 { d0 / (d0 - d1) } else { 0.0 };
+                let q = p0 + d * s - n * (r + d0.min(0.0));
+                if inside(q, t.a, t.b, t.c, n) {
+                    keep(Some(Hit { t: s, normal: n, depth: (-d0).max(0.0), mover, surface }));
+                }
+            }
+            // Edges and corners only near the plane, as the original limits them.
+            let near = (d0 < 8.0 || d1 < 8.0) && (d0 >= -8.0 - r / 2.0 || d1 >= -8.0 - r / 2.0);
+            if near {
+                // 0x4813B0 / 0x481D00 take any motion, but a contact must come from this
+                // face's front (−0x80000 against normals of 2^14 × 2^14).
+                let front = |h: &Hit| h.normal.dot(n) > -0x80000 as f32 / (1u32 << 28) as f32;
+                for (e0, e1) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+                    keep(sweep_edge(p0, d, e0, e1, r + 1.0).filter(front).map(|h| Hit { mover, surface, ..h }));
+                }
+                for v in [t.a, t.b, t.c] {
+                    keep(sweep_point(p0, d, v, r + 2.0).filter(front).map(|h| Hit { mover, surface, ..h }));
+                }
+            }
         }
         best
     }
@@ -815,6 +859,15 @@ impl World {
     /// The boundary wall segments (x/z pairs, level units), for diagnostics.
     pub fn boundary_segments(&self) -> &[[[f32; 2]; 2]] {
         &self.bounds
+    }
+}
+
+/// Keeps `h` in `best` if it comes sooner (the first of equal ones stays).
+fn earlier(best: &mut Option<Hit>, h: Option<Hit>) {
+    if let Some(h) = h
+        && best.is_none_or(|b| h.t < b.t)
+    {
+        *best = Some(h);
     }
 }
 
