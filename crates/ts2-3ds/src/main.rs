@@ -799,7 +799,10 @@ fn blend(b: Blend, set: Set) {
     use ctru_sys::*;
     let (src, dst, write) = match b {
         Blend::Opaque => (GPU_ONE, GPU_ZERO, GPU_WRITE_ALL),
-        Blend::Alpha => (GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_WRITE_COLOR),
+        // Alpha draws write depth too (the desktop's don't): only texels at least half opaque
+        // pass the alpha test, and without it the crib's spindles, drawn before Buzz's additive
+        // helmet, didn't hide it.
+        Blend::Alpha => (GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_WRITE_ALL),
         Blend::Additive => (GPU_SRC_ALPHA, GPU_ONE, GPU_WRITE_COLOR),
         Blend::Darken => (GPU_ZERO, GPU_ONE_MINUS_SRC_COLOR, GPU_WRITE_COLOR),
     };
