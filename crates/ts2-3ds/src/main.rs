@@ -7,7 +7,7 @@
 //! touching the bottom screen puts it behind Buzz.
 //! SELECT + Y shows or hides what a frame costs over the HUD on the bottom screen.
 //! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y shows or
-//! hides the level's low-detail set, left out otherwise) and back, printing the view as a desktop `fix:` word. START quits.
+//! hides the level's low-detail set) and back, printing the view as a desktop `fix:` word. START quits.
 
 mod level;
 mod play;
@@ -155,6 +155,9 @@ fn main() {
     println!("textures {:2}     {:6} KB", level.images.iter().flatten().count(), level.texture_bytes() / 1024);
 
     let mut instance = citro3d::Instance::new().expect("citro3d");
+    // Frame rate (a test), SELECT + A: unlocked (up to 60, the start) or locked at 30, two game
+    // ticks a frame, steadier where the Old 3DS can't hold 60.
+    let mut locked_30 = false;
     let mut top = gfx.top_screen.borrow_mut();
     let RawFrameBuffer { width, height, .. } = top.raw_framebuffer();
     let mut target = instance.render_target(width, height, top, Some(DepthFormat::Depth24Stencil8)).expect("render target");
@@ -289,9 +292,9 @@ fn main() {
     let mut free = fixed.is_some() || game.player.is_none();
     let mut cam = fixed.or(game.orig_cam.as_ref().map(ts2::view::follow_view)).unwrap_or(ts2::view::Camera { pos: glam29::Vec3::ZERO, yaw: 0.0, pitch: 0.0 });
     let mut pressed = play::Pressed::default();
-    // The level's low-detail set (scenery and billboards) is left out: the detailed set covers
-    // it, and the Old 3DS's GPU drew the level twice. Y in the free camera brings it back.
-    let mut show_far = false;
+    // Both sets, as the original: the low-detail one under the detailed one covers the thin
+    // seams between the detailed set's triangles. Y in the free camera hides it, to compare.
+    let mut show_far = true;
     let mut frames = 0u32;
     let mut last = std::time::Instant::now();
     let mut frame_start = std::time::Instant::now();
@@ -334,6 +337,13 @@ fn main() {
             cost[k] += t.elapsed().as_secs_f32() * 1000.0;
             *t = std::time::Instant::now();
         };
+        if held.contains(KeyPad::SELECT) && down.contains(KeyPad::A) {
+            locked_30 = !locked_30;
+            // SAFETY: a plain call into citro3d (initialised above).
+            unsafe { citro3d_sys::C3D_FrameRate(if locked_30 { 30.0 } else { 60.0 }) };
+            select_combo = true;
+            down.remove(KeyPad::A);
+        }
         if held.contains(KeyPad::SELECT) && down.contains(KeyPad::Y) {
             show_costs = !show_costs;
             select_combo = true;
@@ -690,7 +700,7 @@ fn main() {
                 format!(" creatures {:.1} rest {:.1}", pm[3], pm[4]),
                 format!("models {:5.1}  fx     {:5.1}", ms[2], ms[3]),
                 format!("gpu    {:5.1}  total  {:5.1}", ms[4], ms.iter().sum::<f32>()),
-                format!("ticks {:.2}  draws {:.0}", ticks_run as f32 / n, draw_calls as f32 / n),
+                format!("ticks {:.2}  draws {:.0}  {}", ticks_run as f32 / n, draw_calls as f32 / n, if locked_30 { "30 lock" } else { "unlocked" }),
                 format!("vertices rebuilt {:.0}", verts_built as f32 / n),
                 format!("linear memory free {} kb", linear_free() / 1024),
             ];

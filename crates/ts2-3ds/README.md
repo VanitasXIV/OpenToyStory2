@@ -86,10 +86,11 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | R | R1 | the next target in first person |
 | START | | exit |
 
-SELECT + Y shows or hides what a frame costs on the bottom screen. SELECT alone switches to a
+SELECT + Y shows or hides what a frame costs on the bottom screen. SELECT + A (a test) locks the
+frame rate at 30 or unlocks it (the start). SELECT alone switches to a
 free camera and back; the bottom screen shows the view as a desktop `fix:` word meanwhile. In the
 free camera the circle pad moves (hold B to go faster), the D-pad turns, L/R go down and up and
-Y shows or hides the low-detail mesh set (hidden otherwise).
+Y shows or hides the low-detail mesh set.
 
 To compare with the desktop viewer from the same place, put a `fix:x,y,z,yaw,pitch` word (as
 the viewer's F7 prints it, or the 3DS's free camera shows it) in `sd:/3ds/ts2/camera.txt`: the 3DS starts
@@ -110,8 +111,8 @@ there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:
 
 - The original clears depth between the low-detail and the detailed set (0x4CDDD0); here each
   set has its own half of the depth range, which gives the same result without a clear.
-- Only the detailed set is drawn (the free camera's Y brings back the low-detail one); it isn't
-  cut off past its reach (`DETAIL`) as the desktop viewer does.
+- The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
+  sets are drawn in full (the low-detail one covers thin seams in the detailed one).
 - Textures are 16-bit (RGBA5551): half the memory, and much faster on the Old 3DS.
 - Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
 - No room culling. A box stands in for Buzz only if the level has no model for him.
