@@ -253,12 +253,17 @@ pub struct Billboard {
 /// Triangles for `billboards` seen by a camera whose right and up axes (game space, +Y down)
 /// are `right` and `up`.
 pub fn billboard_batches(billboards: &[Billboard], right: [f32; 3], up: [f32; 3]) -> Vec<Batch> {
+    billboard_batches_where(billboards, right, up, |_| true)
+}
+
+/// As `billboard_batches`, for the billboards `keep` accepts (a front end's view culling).
+pub fn billboard_batches_where(billboards: &[Billboard], right: [f32; 3], up: [f32; 3], keep: impl Fn(&Billboard) -> bool) -> Vec<Batch> {
     let mut out = Vec::new();
     let flat = {
         let l = (right[0] * right[0] + right[2] * right[2]).sqrt().max(1e-6);
         [right[0] / l, 0.0, right[2] / l]
     };
-    for b in billboards {
+    for b in billboards.iter().filter(|b| keep(b)) {
         let (rx, dy) = if b.upright { (flat, [0.0, 1.0, 0.0]) } else { (right, up.map(|v| -v)) };
         let v: [GpuVertex; 4] = std::array::from_fn(|k| {
             let c = b.corners[k];

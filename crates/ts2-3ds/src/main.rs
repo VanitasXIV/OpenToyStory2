@@ -453,6 +453,7 @@ fn main() {
             (p * view, p * view)
         };
 
+        let eye_world = cam.pos.to_array();
         // Billboards face the camera (game space: +Y down, +Z forward).
         let right = glam29::Vec3::new(cam.yaw.cos(), 0.0, cam.yaw.sin());
         let up = right.cross(cam.forward());
@@ -460,11 +461,23 @@ fn main() {
         dynamic.clear();
         bones.clear();
         let mut bb_draws = Vec::new();
+        // Only those that may be on screen: in front of the camera and inside its view (55°
+        // high, the top screen's width; wider, for the eyes' offset in 3D), with a margin of
+        // their size.
+        let (eye, fwd, rg, ug) = (ts2::view::world_to_game(cam.pos), to_game(cam.forward()), to_game(right), to_game(up));
+        let (tan_y, tan_x) = ((55f32 / 2.0).to_radians().tan() * 1.15, (55f32 / 2.0).to_radians().tan() * 400.0 / 240.0 * 1.15);
+        let on_screen = |b: &ts2::scene::Billboard| {
+            let d = [0, 1, 2].map(|k| b.pivot[k] - eye[k]);
+            let dot = |v: [f32; 3]| d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+            let r = b.corners.iter().map(|c| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()).fold(0.0, f32::max) * 1.5 + 64.0;
+            let z = dot(fwd);
+            z > -r && dot(rg).abs() <= z * tan_x + r && dot(ug).abs() <= z * tan_y + r
+        };
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&billboards) {
             if set == Set::Far && !show_far {
                 continue;
             }
-            for b in ts2::scene::billboard_batches(list, to_game(right), to_game(up)) {
+            for b in ts2::scene::billboard_batches_where(list, to_game(right), to_game(up), on_screen) {
                 emit(&mut dynamic, &mut bb_draws, set, b.texture, b.blend, b.vertices.iter().map(level::vertex));
             }
         }
@@ -639,7 +652,7 @@ fn main() {
                 // it, so an alpha spindle drawn before Buzz wouldn't hide him.
                 let passes = [Set::Far, Set::Near].into_iter().flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
                 for (set, pass_mode) in passes {
-                    let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode && (set == Set::Near || show_far)).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
+                    let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode && (set == Set::Near || show_far) && d.near(eye_world)).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
                     let moving = bb_draws.iter().filter(|b| b.0 == set && b.2 == pass_mode).filter_map(|(_, t, b, range, source)| match *source {
                         Source::Moving => Some((*t, *b, true, block_info, Some(range.clone()), None)),
                         Source::Gpu { buffer, rows, len, tint } => {

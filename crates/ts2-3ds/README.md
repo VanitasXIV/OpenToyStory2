@@ -112,8 +112,9 @@ there in the free camera, and `ts2-viewer --level 1 --shot out.png "hud:off fix:
 
 - The original clears depth between the low-detail and the detailed set (0x4CDDD0); here each
   set has its own half of the depth range, which gives the same result without a clear.
-- The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does; both
-  sets are drawn in full (the low-detail one covers thin seams in the detailed one).
+- The detailed set isn't cut off past its reach (`DETAIL`) as the desktop viewer does, and
+  the low-detail set is drawn only within 16 world units of the camera (`level::FAR_REACH`), where it
+  covers thin seams in the detailed one; further off they are too thin to see.
 - Textures are 16-bit (RGBA5551): half the memory, and much faster on the Old 3DS.
 - Billboards (crib spindles, rails) are rebuilt on the CPU every frame (182 in level 1).
 - No room culling. A box stands in for Buzz only if the level has no model for him.

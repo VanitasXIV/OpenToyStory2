@@ -76,7 +76,27 @@ pub struct Draw {
     pub blend: Blend,
     pub two_sided: bool,
     pub vertices: Vec<Vertex>,
+    /// The low-detail set's draws cover one square of `FAR_TILE` (world x, z): its corner.
+    pub tile: Option<[f32; 2]>,
 }
+
+impl Draw {
+    /// Whether the draw is to be drawn with the camera at `eye` (world): the low-detail set
+    /// only within `FAR_REACH` of it, where it covers the detailed set's thin seams; further
+    /// off they are too thin to see, and the GPU is spared drawing the level twice.
+    pub fn near(&self, eye: [f32; 3]) -> bool {
+        self.tile.is_none_or(|[x, z]| {
+            let dx = (eye[0] - eye[0].clamp(x, x + FAR_TILE)).abs();
+            let dz = (eye[2] - eye[2].clamp(z, z + FAR_TILE)).abs();
+            dx * dx + dz * dz < FAR_REACH * FAR_REACH
+        })
+    }
+}
+
+/// The squares the low-detail set is cut into (world units: 4096 game units), and how near the
+/// camera one has to be to be drawn (world units).
+pub const FAR_TILE: f32 = 16.0;
+pub const FAR_REACH: f32 = 16.0;
 
 /// Texels in the GPU's tiled order (8×8 tiles, Morton order inside, rows bottom-up): RGBA8,
 /// each texel stored as A, B, G, R; or with `bits16`, RGBA5551 (a little-endian u16, red in
@@ -217,8 +237,29 @@ pub fn vertex(v: &ts2::scene::GpuVertex) -> Vertex {
 
 fn push_batch(out: &mut Vec<Draw>, set: Set, two_sided: bool, b: Batch) {
     let vertices = vertices(&b);
+    if set == Set::Far {
+        // Cut into squares by each triangle's centre, in the order the squares first appear.
+        let mut tiles: Vec<([i32; 2], Vec<Vertex>)> = Vec::new();
+        for tri in vertices.chunks(3) {
+            let (cx, cz) = (tri.iter().map(|v| v.pos[0]).sum::<f32>() / 3.0, tri.iter().map(|v| v.pos[2]).sum::<f32>() / 3.0);
+            let key = [(cx / FAR_TILE).floor() as i32, (cz / FAR_TILE).floor() as i32];
+            match tiles.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, v)) => v.extend_from_slice(tri),
+                None => tiles.push((key, tri.to_vec())),
+            }
+        }
+        for (key, verts) in tiles {
+            // A triangle can stick out of its square: the square grows by the largest overhang.
+            let (x0, z0) = (key[0] as f32 * FAR_TILE, key[1] as f32 * FAR_TILE);
+            let over = verts.iter().map(|v| (x0 - v.pos[0]).max(v.pos[0] - x0 - FAR_TILE).max(z0 - v.pos[2]).max(v.pos[2] - z0 - FAR_TILE)).fold(0.0f32, f32::max);
+            for chunk in verts.chunks(MAX_DRAW) {
+                out.push(Draw { set, texture: b.texture, blend: b.blend, two_sided, vertices: chunk.to_vec(), tile: Some([x0 - over, z0 - over]) });
+            }
+        }
+        return;
+    }
     for chunk in vertices.chunks(MAX_DRAW) {
-        out.push(Draw { set, texture: b.texture, blend: b.blend, two_sided, vertices: chunk.to_vec() });
+        out.push(Draw { set, texture: b.texture, blend: b.blend, two_sided, vertices: chunk.to_vec(), tile: None });
     }
 }
 
