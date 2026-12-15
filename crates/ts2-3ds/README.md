@@ -2,7 +2,7 @@
 
 The engine library (`ts2`, without its `desktop` feature) built as 3DS homebrew with
 [ctru-rs](https://github.com/rust3ds/ctru-rs) and [citro3d-rs](https://github.com/rust3ds/citro3d-rs).
-For now it loads level 1 from your own game files on the SD card, draws its static scenery
+It loads a level picked on the bottom screen (and on finishing one, the next) from your own game files on the SD card, draws its static scenery
 on the top screen and runs the engine's game (`ts2::play`): Buzz runs, jumps and collides as on
 the PC, with the original's follow camera; he fires the laser and looks round in first person,
 and particles (the laser's impacts, sparks, smoke, the first-person sights) are drawn. His model
@@ -55,12 +55,14 @@ The game files are never part of the build. Copy from your own install to the SD
 ```
 sd:/3ds/ts2/toy2.exe
 sd:/3ds/ts2/data/rand.dat
-sd:/3ds/ts2/data/level01/level.ngn
-sd:/3ds/ts2/data/level01/level.raw
-sd:/3ds/ts2/data/level01/level.dat
-sd:/3ds/ts2/data/level01/TERRAIN.ALL
+sd:/3ds/ts2/data/levelNN/level.ngn, level.raw, level.dat, TERRAIN.ALL   (folders 01–10)
+sd:/3ds/ts2/data/levelNN/level1.ngn, level1.raw, level1.dat, TERR1.ALL  (folders 01–05)
 sd:/3ds/ts2/data/level00/levelt1.ngn
 ```
+
+Levels 1–10 are `level.*` in folders `level01`–`level10`; levels 11–15 are `level1.*` in
+folders `level01`–`level05`. Copy the levels you want: the level select marks the others
+`(missing)`.
 
 (`toy2.exe` gives Buzz's start and moves; `TERRAIN.ALL` is what he collides with; `level.dat`
 holds the pickups, poles, ledges and boxes; `level.raw` the creatures' places; `rand.dat` the
@@ -84,7 +86,7 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | Y | Square | laser: tap to fire, hold to charge |
 | L | L1 | first person, in and out; the circle pad aims |
 | R | R1 | the next target in first person |
-| START | | exit |
+| START | | back to the level select (there, START exits) |
 
 SELECT + Y shows or hides what a frame costs on the bottom screen. In 2D the frame rate is locked at 30 (not in 3D, whose frames take longer);
 SELECT + A unlocks it (up to 60) or locks it again. The 3D slider turns on stereo 3D on the top screen, Buzz at the screen's depth

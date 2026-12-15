@@ -139,8 +139,9 @@ pub fn look_pad(play: &Play, held: KeyPad, circle: (i16, i16), ticks: u32, press
 /// What the desktop runs after the creatures' ticks, without sound: a lost life (back at
 /// `start`; no game over without the front end), the light on Buzz and what feeds it, the
 /// particles' events, the pickups he takes and the token sequence.
-pub fn after_creatures(play: &mut Play, ticks: u32, camera: [f32; 3], start: Option<(glam29::Vec3, i32)>, lamps: &ts2::flares::Lamps, pressed: &mut Pressed) {
-    let Some(player) = play.player.as_mut() else { return };
+/// Whether the level is over (its victory, or a script ending it).
+pub fn after_creatures(play: &mut Play, ticks: u32, camera: [f32; 3], start: Option<(glam29::Vec3, i32)>, lamps: &ts2::flares::Lamps, pressed: &mut Pressed) -> bool {
+    let Some(player) = play.player.as_mut() else { return false };
     if player.health < 0 && player.dying == 0
         && let Some((at, facing)) = start
     {
@@ -206,6 +207,7 @@ pub fn after_creatures(play: &mut Play, ticks: u32, camera: [f32; 3], start: Opt
     let input = ts2::tokens::Input { jump: &mut jump, talk_jump: &mut pressed.talk_jump, menu_nav: &mut nav, camera: camera_obj, boss_level, front_end: false };
     let out = play.tokens.run(ticks, player, &mut play.script, &mut play.orig_cam, input);
     pressed.jump_blocked |= out.block_jump;
+    out.level_ended || out.completed
 }
 
 /// The numbers the HUD shows, as the desktop gathers them (none without Buzz).

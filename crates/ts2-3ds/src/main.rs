@@ -1,5 +1,5 @@
-//! OpenToyStory2 on the Nintendo 3DS: level 1, read from the player's own game files on the
-//! SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with citro3d on
+//! OpenToyStory2 on the Nintendo 3DS: a level chosen from the campaign's, read from the
+//! player's own game files on the SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with citro3d on
 //! the top screen. Buzz runs the engine's game (for now a box marks him) with the follow
 //! camera; the bottom screen shows what it costs.
 //!
@@ -7,7 +7,8 @@
 //! touching the bottom screen puts it behind Buzz.
 //! SELECT + Y shows or hides what a frame costs over the HUD on the bottom screen.
 //! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y shows or
-//! hides the level's low-detail set) and back, printing the view as a desktop `fix:` word. START quits.
+//! hides the level's low-detail set) and back, printing the view as a desktop `fix:` word.
+//! START goes back to the level select; a finished level goes on to the next one.
 
 mod level;
 mod play;
@@ -25,37 +26,111 @@ static MODEL_SHADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.shb
 
 /// Where the game files go on the SD card.
 const GAME_DIR: &str = "sdmc:/3ds/ts2";
-const LEVEL: usize = 1;
 const SKY: u32 = 0x10_10_18_FF;
+
+/// How a level's play ended.
+enum Outcome {
+    /// START: back to the level select.
+    Back,
+    /// The level was finished: on to the next one.
+    Finished,
+    /// The system asked the app to close.
+    Exit,
+}
 
 fn main() {
     let apt = Apt::new().expect("APT");
     let mut hid = Hid::new().expect("HID");
     let gfx = Gfx::new().expect("graphics");
+    let game_dir = std::path::Path::new(GAME_DIR);
+    // The campaign's order (internal level ids) and names, from the player's toy2.exe.
+    let tables = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok()).map(|e| ts2::frontend::Tables::read(&e));
+    let (order, names) = match tables {
+        Some(t) if !t.order.is_empty() => (t.order, t.names),
+        _ => ((1..=15).collect(), Vec::new()),
+    };
+    let mut pick = 0;
+    while let Some(chosen) = choose(&apt, &mut hid, &gfx, &order, &names, pick) {
+        pick = chosen;
+        loop {
+            match run(&apt, &mut hid, &gfx, order[pick]) {
+                Outcome::Back => break,
+                Outcome::Exit => return,
+                Outcome::Finished if pick + 1 < order.len() && ts2::campaign::scene_path(game_dir, order[pick + 1]).exists() => pick += 1,
+                Outcome::Finished => break,
+            }
+        }
+        unsafe { ctru_sys::gfxSet3D(false) };
+    }
+}
+
+/// The level select, on the bottom screen's text console: up and down pick, A plays, START
+/// leaves the app (`None`). Levels whose files aren't on the SD card can't be picked.
+fn choose(apt: &Apt, hid: &mut Hid, gfx: &Gfx, order: &[usize], names: &[String], mut pick: usize) -> Option<usize> {
+    let _console = Console::new(gfx.bottom_screen.borrow_mut());
+    let game_dir = std::path::Path::new(GAME_DIR);
+    let present: Vec<bool> = order.iter().map(|&id| ts2::campaign::scene_path(game_dir, id).exists()).collect();
+    let mut drawn = false;
+    while apt.main_loop() {
+        hid.scan_input();
+        let down = hid.keys_down();
+        if down.contains(KeyPad::START) {
+            return None;
+        }
+        let before = pick;
+        if down.contains(KeyPad::DPAD_DOWN) {
+            pick = (pick + 1) % order.len();
+        }
+        if down.contains(KeyPad::DPAD_UP) {
+            pick = (pick + order.len() - 1) % order.len();
+        }
+        if down.contains(KeyPad::A) && present[pick] {
+            return Some(pick);
+        }
+        if !drawn || pick != before {
+            drawn = true;
+            print!("\x1b[2J\x1b[H");
+            println!("OpenToyStory2 for Nintendo 3DS\n");
+            println!("Choose a level: up and down,");
+            println!("A plays, START quits.\n");
+            for (k, id) in order.iter().enumerate() {
+                let name = names.get(k + 1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("level {id}"));
+                let mark = if k == pick { '>' } else { ' ' };
+                let missing = if present[k] { "" } else { "  (missing)" };
+                println!("{mark}{:2} {name}{missing}", k + 1);
+            }
+        }
+        gfx.wait_for_vblank();
+    }
+    None
+}
+
+/// Plays internal level `id` until START, its end or the system's.
+fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
     // While loading, the bottom screen shows text (and why, if the game files are missing);
     // then the HUD.
     let console = Console::new(gfx.bottom_screen.borrow_mut());
 
     println!("OpenToyStory2 for Nintendo 3DS");
-    println!("loading level {LEVEL} from {GAME_DIR} ...");
+    println!("loading level {id} from {GAME_DIR} ...");
     let free_before = linear_free();
     let game_dir = std::path::Path::new(GAME_DIR);
-    let level_path = level::path(game_dir, LEVEL);
+    let level_path = ts2::campaign::scene_path(game_dir, id);
     let (ngn, file_bytes) = match level::read(&level_path) {
         Ok(l) => l,
         Err(e) => {
             println!("\x1b[31mcould not load the level:\x1b[0m\n{e}");
             println!("\nCopy your game's toy2.exe and data\\ folder to");
             println!("{GAME_DIR}/ on the SD card.\n\nPress START to exit.");
-            wait_for_start(&apt, &mut hid, &gfx);
-            return;
+            wait_for_start(apt, hid, gfx);
+            return Outcome::Back;
         }
     };
     let exe = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok());
     // The laser beam's sprite sheet and the particles' (the exe's sprite table) join the
     // textures uploaded.
     let beam_sprite = exe.as_ref().and_then(|e| ts2::laser::beam_sprite(e, &ngn));
-    let sprites = exe.as_ref().map(|e| ts2::hud::sprite_table(e, LEVEL)).unwrap_or_default();
+    let sprites = exe.as_ref().map(|e| ts2::hud::sprite_table(e, id)).unwrap_or_default();
     // A sprite's texture slot `n` is the level's `texNN`, with its size.
     let mut slots = std::collections::HashMap::new();
     for slot in sprites.iter().flatten().map(|d| d.texture) {
@@ -113,7 +188,7 @@ fn main() {
     }
     extra.extend(bb.iter().filter_map(|b| b.texture));
     drop(at_start);
-    let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), LEVEL);
+    let (mut game, notes) = play::load(&level_path, &ngn, exe.as_ref(), id);
     drop(exe);
     // The pickups' sprites (coins, the grappling hooks' marks): their textures join too.
     for def in game.pickups.iter().flat_map(|pk| pk.sprites.iter().flatten()) {
@@ -123,7 +198,7 @@ fn main() {
     let level = level::build(&ngn, &extra);
     // Where Buzz comes back after losing a life, and the lamps that light him.
     let start = game.player.as_ref().map(|p| (p.pos, p.facing));
-    let lamps = ts2::flares::Lamps::new(LEVEL, &game.level_lists);
+    let lamps = ts2::flares::Lamps::new(id, &game.level_lists);
     // Drawing the model needs only its creature and the textures' names (their indices); the
     // special objects, their instances and meshes.
     let mut ngn = ngn;
@@ -329,6 +404,7 @@ fn main() {
     let mut parts = [0f32; 5];
     let (mut ticks_run, mut verts_built, mut draw_calls) = (0u32, 0usize, 0usize);
 
+    let mut finished = false;
     while apt.main_loop() {
         hid.scan_input();
         let held = hid.keys_held();
@@ -338,7 +414,10 @@ fn main() {
         let dt = frame_start.elapsed().as_secs_f32().min(0.1);
         frame_start = std::time::Instant::now();
         if down.contains(KeyPad::START) {
-            break;
+            return Outcome::Back;
+        }
+        if finished {
+            return Outcome::Finished;
         }
         let mut t = std::time::Instant::now();
         let lap = |k: usize, t: &mut std::time::Instant, cost: &mut [f32; 5]| {
@@ -415,7 +494,7 @@ fn main() {
                 }
             }
             part(3, &mut pt);
-            play::after_creatures(&mut game, frame.ticks, cam_game, start, &lamps, &mut pressed);
+            finished |= play::after_creatures(&mut game, frame.ticks, cam_game, start, &lamps, &mut pressed);
             part(4, &mut pt);
             // A conversation or a look at something: the script's camera.
             if let Some(c) = ts2::view::scene_camera(game.script.as_deref()) {
@@ -755,6 +834,7 @@ fn main() {
             (frames, last) = (0, std::time::Instant::now());
         }
     }
+    Outcome::Exit
 }
 
 /// A texture for the GPU, sampled nearest, as the desktop viewer samples them: linear filtering

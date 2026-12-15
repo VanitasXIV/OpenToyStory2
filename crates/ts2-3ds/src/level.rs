@@ -130,11 +130,6 @@ impl Level {
     }
 }
 
-/// Level `number`'s file (1..=15) under `game` (the folder with `toy2.exe` and `data\`).
-pub fn path(game: &Path, number: usize) -> std::path::PathBuf {
-    game.join("data").join(format!("level{number:02}")).join("level.ngn")
-}
-
 /// Reads and parses a level file.
 pub fn read(path: &Path) -> Result<(Ngn, usize), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
