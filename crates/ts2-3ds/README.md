@@ -86,8 +86,9 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | R | R1 | the next target in first person |
 | START | | exit |
 
-SELECT + Y shows or hides what a frame costs on the bottom screen. SELECT + A (a test) locks the
-frame rate at 30 or unlocks it (the start). SELECT alone switches to a
+SELECT + Y shows or hides what a frame costs on the bottom screen. In 2D the frame rate is locked at 30 (not in 3D, whose frames take longer);
+SELECT + A unlocks it (up to 60) or locks it again. The 3D slider turns on stereo 3D on the top screen, Buzz at the screen's depth
+(each eye is drawn, so the top screen costs about twice as much); down, it is 2D. SELECT alone switches to a
 free camera and back; the bottom screen shows the view as a desktop `fix:` word meanwhile. In the
 free camera the circle pad moves (hold B to go faster), the D-pad turns, L/R go down and up and
 Y shows or hides the low-detail mesh set.

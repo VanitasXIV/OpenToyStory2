@@ -12,11 +12,11 @@
 mod level;
 mod play;
 
-use citro3d::math::{AspectRatio, ClipPlanes, Matrix4, Projection};
+use citro3d::math::{AspectRatio, ClipPlanes, Matrix4, Projection, StereoDisplacement};
 use citro3d::render::{ClearFlags, DepthFormat, Target};
 use citro3d::{attrib, buffer, shader, texenv, texture};
 use ctru::prelude::*;
-use ctru::services::gfx::{RawFrameBuffer, Screen, Swap};
+use ctru::services::gfx::{RawFrameBuffer, Screen, Swap, TopScreen3D};
 use level::Set;
 use ts2::scene::Blend;
 
@@ -155,12 +155,20 @@ fn main() {
     println!("textures {:2}     {:6} KB", level.images.iter().flatten().count(), level.texture_bytes() / 1024);
 
     let mut instance = citro3d::Instance::new().expect("citro3d");
-    // Frame rate (a test), SELECT + A: unlocked (up to 60, the start) or locked at 30, two game
-    // ticks a frame, steadier where the Old 3DS can't hold 60.
-    let mut locked_30 = false;
-    let mut top = gfx.top_screen.borrow_mut();
-    let RawFrameBuffer { width, height, .. } = top.raw_framebuffer();
-    let mut target = instance.render_target(width, height, top, Some(DepthFormat::Depth24Stencil8)).expect("render target");
+    // Frame rate: locked at 30 (the start), two game ticks a frame, steady where the Old 3DS
+    // can't hold 60; SELECT + A unlocks it (up to 60) or locks it again. Only in 2D: a 3D
+    // frame takes longer than 33 ms, and the lock would hold it to 15 fps rather than 20.
+    let mut locked_30 = true;
+    let mut rate_30 = false;
+    // The top screen in stereo: a target for each eye. With the 3D slider down only the left
+    // one is drawn and the screen shows it alone (3D off), so 2D costs what it did.
+    let top_3d = TopScreen3D::from(&gfx.top_screen);
+    let (mut top_left, mut top_right) = top_3d.split_mut();
+    let RawFrameBuffer { width, height, .. } = top_left.raw_framebuffer();
+    let mut target = instance.render_target(width, height, top_left, Some(DepthFormat::Depth24Stencil8)).expect("render target");
+    let RawFrameBuffer { width, height, .. } = top_right.raw_framebuffer();
+    let mut target_right = instance.render_target(width, height, top_right, Some(DepthFormat::Depth24Stencil8)).expect("right eye render target");
+    let mut stereo_on = true;
 
     let library = shader::Library::from_bytes(SHADER).expect("shader");
     let program = shader::Program::new(library.get(0).unwrap()).expect("shader program");
@@ -339,8 +347,6 @@ fn main() {
         };
         if held.contains(KeyPad::SELECT) && down.contains(KeyPad::A) {
             locked_30 = !locked_30;
-            // SAFETY: a plain call into citro3d (initialised above).
-            unsafe { citro3d_sys::C3D_FrameRate(if locked_30 { 30.0 } else { 60.0 }) };
             select_combo = true;
             down.remove(KeyPad::A);
         }
@@ -418,9 +424,34 @@ fn main() {
         }
 
         lap(0, &mut t, &mut cost);
-        let projection: Matrix4 = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 }).into();
+        let perspective = Projection::perspective(55f32.to_radians(), AspectRatio::TopScreen, ClipPlanes { near: 0.05, far: 300.0 });
         let view = Matrix4::from(to_c3d(cam.view()));
-        let mvp = projection * view;
+        // The 3D slider (0 to 1): Buzz sits at the screen's depth (the camera's distance from
+        // him), nearer things come out of it; the eyes' distance grows with the slider.
+        let slider = ctru::os::current_3d_slider_state();
+        let stereo = slider > 0.0;
+        if stereo != stereo_on {
+            stereo_on = stereo;
+            // SAFETY: a plain call into libctru: which framebuffers the top screen shows.
+            unsafe { ctru_sys::gfxSet3D(stereo) };
+        }
+        if (locked_30 && !stereo) != rate_30 {
+            rate_30 = locked_30 && !stereo;
+            // SAFETY: a plain call into citro3d (initialised above).
+            unsafe { citro3d_sys::C3D_FrameRate(if rate_30 { 30.0 } else { 60.0 }) };
+        }
+        let (mvp, mvp_right) = if stereo {
+            // In first person (the eye inside Buzz) the screen sits at the follow camera's
+            // distance.
+            let focus = game.player.as_ref().filter(|_| !free).map_or(4.7, |b| cam.pos.distance(ts2::view::game_to_world(b.pos.to_array())));
+            let focus = if focus < 1.0 { 4.7 } else { focus.min(8.0) };
+            let (l, r) = StereoDisplacement::new(slider * focus / 12.0, focus);
+            let (pl, pr) = perspective.stereo_matrices(l, r);
+            (pl * view, pr * view)
+        } else {
+            let p: Matrix4 = perspective.into();
+            (p * view, p * view)
+        };
 
         // Billboards face the camera (game space: +Y down, +Z forward).
         let right = glam29::Vec3::new(cam.yaw.cos(), 0.0, cam.yaw.sin());
@@ -589,73 +620,76 @@ fn main() {
         draw_calls += draws.len() + bb_draws.len() + hud_draws.len();
         lap(3, &mut t, &mut cost);
         instance.render_frame_with(|mut frame| {
-            target.clear(ClearFlags::ALL, SKY, 0);
-            frame.select_render_target(&target).unwrap();
-            frame.bind_program(&program);
-            frame.set_attr_info(&attrs);
-            frame.bind_vertex_uniform(projection_uniform, mvp);
-            // The light for the model shader: the way it travels negated, in world axes.
-            let d = light.dir;
-            let (light_dir, light_colour) = (citro3d::math::FVec4::new(-d[0], d[1], d[2], 0.0), citro3d::math::FVec4::new(light.colour[0], light.colour[1], light.colour[2], 0.0));
-            let mut on_model = false;
-            // The node rows the model shader holds (start, length in `bones`).
-            let mut bound_rows = None;
-            let mut bound_tint: Option<[f32; 3]> = None;
-            // In each set, every opaque draw first (scenery, models, sprites), then each blended
-            // mode in turn, as the desktop orders them: blended draws test depth but don't write
-            // it, so an alpha spindle drawn before Buzz wouldn't hide him.
-            let passes = [Set::Far, Set::Near].into_iter().flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
-            for (set, pass_mode) in passes {
-                let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode && (set == Set::Near || show_far)).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
-                let moving = bb_draws.iter().filter(|b| b.0 == set && b.2 == pass_mode).filter_map(|(_, t, b, range, source)| match *source {
-                    Source::Moving => Some((*t, *b, true, block_info, Some(range.clone()), None)),
-                    Source::Gpu { buffer, rows, len, tint } => {
-                        let info = match buffer {
-                            0 => &gpu_model.as_ref()?.0,
-                            1 => &special_info,
-                            _ => &creature_info,
-                        };
-                        Some((*t, *b, true, info, Some(range.clone()), Some((rows, len, tint))))
-                    }
-                });
-                for (tex, mode, two_sided, info, range, rows) in scenery.chain(moving) {
-                    // Switch shaders only where the model shader's draws begin and end.
-                    if rows.is_some() != on_model {
-                        on_model = rows.is_some();
-                        if on_model {
-                            frame.bind_program(&model_program);
-                            frame.set_attr_info(&model_attrs);
-                            frame.bind_vertex_uniform(model_projection, mvp);
-                            frame.bind_vertex_uniform(light_uniform, light_dir);
-                            frame.bind_vertex_uniform(colour_uniform, light_colour);
-                            bound_rows = None;
-                            bound_tint = None;
-                        } else {
-                            frame.bind_program(&program);
-                            frame.set_attr_info(&attrs);
-                            frame.bind_vertex_uniform(projection_uniform, mvp);
+            // Each eye in turn (the right one only in 3D), the same draws from its place.
+            for (eye_target, mvp) in [(&mut target, mvp), (&mut target_right, mvp_right)].into_iter().take(if stereo { 2 } else { 1 }) {
+                eye_target.clear(ClearFlags::ALL, SKY, 0);
+                frame.select_render_target(eye_target).unwrap();
+                frame.bind_program(&program);
+                frame.set_attr_info(&attrs);
+                frame.bind_vertex_uniform(projection_uniform, mvp);
+                // The light for the model shader: the way it travels negated, in world axes.
+                let d = light.dir;
+                let (light_dir, light_colour) = (citro3d::math::FVec4::new(-d[0], d[1], d[2], 0.0), citro3d::math::FVec4::new(light.colour[0], light.colour[1], light.colour[2], 0.0));
+                let mut on_model = false;
+                // The node rows the model shader holds (start, length in `bones`).
+                let mut bound_rows = None;
+                let mut bound_tint: Option<[f32; 3]> = None;
+                // In each set, every opaque draw first (scenery, models, sprites), then each blended
+                // mode in turn, as the desktop orders them: blended draws test depth but don't write
+                // it, so an alpha spindle drawn before Buzz wouldn't hide him.
+                let passes = [Set::Far, Set::Near].into_iter().flat_map(|s| BLEND_ORDER.map(|m| (s, m)));
+                for (set, pass_mode) in passes {
+                    let scenery = draws.iter().filter(|(d, _)| d.set == set && d.blend == pass_mode && (set == Set::Near || show_far)).map(|(d, info)| (d.texture, d.blend, d.two_sided, info, None, None));
+                    let moving = bb_draws.iter().filter(|b| b.0 == set && b.2 == pass_mode).filter_map(|(_, t, b, range, source)| match *source {
+                        Source::Moving => Some((*t, *b, true, block_info, Some(range.clone()), None)),
+                        Source::Gpu { buffer, rows, len, tint } => {
+                            let info = match buffer {
+                                0 => &gpu_model.as_ref()?.0,
+                                1 => &special_info,
+                                _ => &creature_info,
+                            };
+                            Some((*t, *b, true, info, Some(range.clone()), Some((rows, len, tint))))
                         }
-                    }
-                    if let Some((at, len, tint)) = rows {
-                        if bound_rows != Some((at, len)) {
-                            frame.bind_vertex_uniform(bones_uniform, &bones[at..at + len]);
-                            bound_rows = Some((at, len));
+                    });
+                    for (tex, mode, two_sided, info, range, rows) in scenery.chain(moving) {
+                        // Switch shaders only where the model shader's draws begin and end.
+                        if rows.is_some() != on_model {
+                            on_model = rows.is_some();
+                            if on_model {
+                                frame.bind_program(&model_program);
+                                frame.set_attr_info(&model_attrs);
+                                frame.bind_vertex_uniform(model_projection, mvp);
+                                frame.bind_vertex_uniform(light_uniform, light_dir);
+                                frame.bind_vertex_uniform(colour_uniform, light_colour);
+                                bound_rows = None;
+                                bound_tint = None;
+                            } else {
+                                frame.bind_program(&program);
+                                frame.set_attr_info(&attrs);
+                                frame.bind_vertex_uniform(projection_uniform, mvp);
+                            }
                         }
-                        if bound_tint != Some(tint) {
-                            frame.bind_vertex_uniform(tint_uniform, citro3d::math::FVec4::new(tint[0], tint[1], tint[2], 1.0));
-                            bound_tint = Some(tint);
+                        if let Some((at, len, tint)) = rows {
+                            if bound_rows != Some((at, len)) {
+                                frame.bind_vertex_uniform(bones_uniform, &bones[at..at + len]);
+                                bound_rows = Some((at, len));
+                            }
+                            if bound_tint != Some(tint) {
+                                frame.bind_vertex_uniform(tint_uniform, citro3d::math::FVec4::new(tint[0], tint[1], tint[2], 1.0));
+                                bound_tint = Some(tint);
+                            }
                         }
-                    }
-                    match tex.and_then(|t| textures.get(t)?.as_ref()) {
-                        Some(t) => {
-                            frame.bind_texture(texture::Index::Texture0, t);
-                            frame.set_texenvs(&[textured]);
+                        match tex.and_then(|t| textures.get(t)?.as_ref()) {
+                            Some(t) => {
+                                frame.bind_texture(texture::Index::Texture0, t);
+                                frame.set_texenvs(&[textured]);
+                            }
+                            None => frame.set_texenvs(&[untextured]),
                         }
-                        None => frame.set_texenvs(&[untextured]),
+                        frame.set_cull_face(if two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
+                        blend(mode, set);
+                        let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, range);
                     }
-                    frame.set_cull_face(if two_sided { citro3d::render::effect::CullMode::None } else { citro3d::render::effect::CullMode::BackCounterClockwise });
-                    blend(mode, set);
-                    let _ = frame.draw_arrays(buffer::Primitive::Triangles, info, range);
                 }
             }
             // The bottom screen, drawn in order over black, without depth.
@@ -700,7 +734,7 @@ fn main() {
                 format!(" creatures {:.1} rest {:.1}", pm[3], pm[4]),
                 format!("models {:5.1}  fx     {:5.1}", ms[2], ms[3]),
                 format!("gpu    {:5.1}  total  {:5.1}", ms[4], ms.iter().sum::<f32>()),
-                format!("ticks {:.2}  draws {:.0}  {}", ticks_run as f32 / n, draw_calls as f32 / n, if locked_30 { "30 lock" } else { "unlocked" }),
+                format!("ticks {:.2}  draws {:.0}  {}", ticks_run as f32 / n, draw_calls as f32 / n, match (locked_30, rate_30) { (true, true) => "30 lock", (true, false) => "30 lock off in 3d", _ => "unlocked" }),
                 format!("vertices rebuilt {:.0}", verts_built as f32 / n),
                 format!("linear memory free {} kb", linear_free() / 1024),
             ];
