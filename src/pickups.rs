@@ -705,11 +705,20 @@ impl Pickups {
         let mut out = Vec::new();
         let limit = (DRAW_DISTANCE / 4) * (DRAW_DISTANCE / 4);
         let (cx, cz) = (camera[0] as i32, camera[2] as i32);
-        let texture = |slot: i16| -> Option<(usize, f32, f32)> {
+        // Each texture slot looked up once a call, not for every coin (a name built and the
+        // level's textures searched).
+        let mut found: Vec<(i16, Option<(usize, f32, f32)>)> = Vec::new();
+        let mut texture = |slot: i16| -> Option<(usize, f32, f32)> {
+            if let Some(&(_, t)) = found.iter().find(|(s, _)| *s == slot) {
+                return t;
+            }
             let name = format!("tex{slot:02}");
-            let i = ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name))?;
-            let (w, h, _) = ngn.textures[i].dimensions()?;
-            Some((i, (w as f32).abs(), (h as f32).abs()))
+            let t = ngn.textures.iter().position(|t| t.name.eq_ignore_ascii_case(&name)).and_then(|i| {
+                let (w, h, _) = ngn.textures[i].dimensions()?;
+                Some((i, (w as f32).abs(), (h as f32).abs()))
+            });
+            found.push((slot, t));
+            t
         };
         for (i, p) in self.items.iter().enumerate() {
             if !p.is_sprite() || p.removed {
@@ -733,7 +742,9 @@ impl Pickups {
             let _ = alpha;
             scene::sprite_blend(&mut out, Some(tex), scene::Blend::Opaque, pos, 100.0, right, up, uv, [0xFF, 0x80, 0x80, 0x80]);
             // Shadow: cell (96, 96)â€“(127, 127) of texture 31, 80 half-size, black at 0x88.
-            if let (true, Some(floor), Some((stex, sw, sh))) = (self.shadows, p.floor, texture(0x1F)) {
+            if let (true, Some(floor)) = (self.shadows, p.floor)
+                && let Some((stex, sw, sh)) = texture(0x1F)
+            {
                 let uv = [[96.0 / sw, 96.0 / sh], [127.0 / sw, 127.0 / sh]];
                 scene::sprite(&mut out, Some(stex), [pos[0], floor as f32 - 10.0, pos[2]], 80.0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], uv, [0x88, 0, 0, 0]);
             }
