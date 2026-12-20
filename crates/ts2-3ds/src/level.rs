@@ -36,18 +36,37 @@ pub struct ModelVertex {
 }
 
 /// A model's vertices for the model shader, one draw after another, and each draw's texture,
-/// blend mode and range of them (inclusive, as `draw_arrays` takes it).
-pub fn model_vertices(layout: &ts2::scene::ModelLayout) -> (Vec<ModelVertex>, Vec<(Option<usize>, Blend, std::ops::Range<u16>)>) {
+/// blend mode, range of them (inclusive, as `draw_arrays` takes it) and first node. The shader
+/// holds `BONES` nodes: a model with more (Bullseye has 44) has each draw split by the window of
+/// nodes its triangles use, windows starting every half of `BONES`; a vertex's node is counted
+/// from its draw's first.
+pub fn model_vertices(layout: &ts2::scene::ModelLayout) -> (Vec<ModelVertex>, Vec<(Option<usize>, Blend, std::ops::Range<u16>, usize)>) {
     let (mut out, mut draws) = (Vec::new(), Vec::new());
     for d in layout.draws().iter().filter(|d| !d.is_empty()) {
-        let start = out.len();
-        out.extend(d.vertices().iter().map(|v| ModelVertex {
-            pos: [v.pos[0], v.pos[1], v.pos[2], (3 * v.node) as f32],
-            normal: [v.normal[0], v.normal[1], v.normal[2], if v.lit { 1.0 } else { 0.0 }],
-            uv: v.uv,
-            color: [v.color[1], v.color[2], v.color[3], v.color[0]],
-        }));
-        draws.push((d.texture, d.blend, start as u16..(out.len() - 1) as u16));
+        let mut groups: Vec<(usize, Vec<&ts2::scene::LayoutVertex>)> = Vec::new();
+        for tri in d.vertices().chunks(3) {
+            let lo = tri.iter().map(|v| v.node).min().unwrap_or(0);
+            let hi = tri.iter().map(|v| v.node).max().unwrap_or(0);
+            let first = if hi - lo / (BONES / 2) * (BONES / 2) < BONES { lo / (BONES / 2) * (BONES / 2) } else { lo };
+            if hi - first >= BONES {
+                // Spread over more nodes than the shader holds: left out.
+                continue;
+            }
+            match groups.iter_mut().find(|(f, _)| *f == first) {
+                Some((_, v)) => v.extend(tri),
+                None => groups.push((first, tri.iter().collect())),
+            }
+        }
+        for (first, verts) in groups {
+            let start = out.len();
+            out.extend(verts.iter().map(|v| ModelVertex {
+                pos: [v.pos[0], v.pos[1], v.pos[2], (3 * (v.node - first)) as f32],
+                normal: [v.normal[0], v.normal[1], v.normal[2], if v.lit { 1.0 } else { 0.0 }],
+                uv: v.uv,
+                color: [v.color[1], v.color[2], v.color[3], v.color[0]],
+            }));
+            draws.push((d.texture, d.blend, start as u16..(out.len() - 1) as u16, first));
+        }
     }
     (out, draws)
 }

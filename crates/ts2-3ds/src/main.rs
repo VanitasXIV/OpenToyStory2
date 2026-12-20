@@ -161,10 +161,6 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
             let mut all = c.clone();
             all.nodes.iter_mut().for_each(|n| n.hidden = false);
             let layout = ts2::scene::ModelLayout::new(&ngn, &all);
-            if layout.nodes() > level::BONES {
-                println!("creature {} left out ({} nodes)", c.id, layout.nodes());
-                return None;
-            }
             let anims = c.animations.iter().filter_map(|a| ts2::formats::anim::parse(a).ok()).collect();
             Some(CreatureModel { id: c.id, hidden: c.nodes.iter().map(|n| n.hidden).collect(), layout, anims })
         })
@@ -286,7 +282,7 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
             }
             let at = all.len() as u16;
             all.extend(v);
-            by_id.insert(id, ranges.into_iter().map(|(t, b, r)| (t, b, r.start + at..r.end + at)).collect::<Vec<_>>());
+            by_id.insert(id, ranges.into_iter().map(|(t, b, r, first)| (t, b, r.start + at..r.end + at, first)).collect::<Vec<_>>());
         }
         let mut info = buffer::Info::new();
         if !all.is_empty() {
@@ -307,7 +303,7 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
             }
             let at = all.len() as u16;
             all.extend(v);
-            by_model.push(ranges.into_iter().map(|(t, b, r)| (t, b, r.start + at..r.end + at)).collect::<Vec<_>>());
+            by_model.push(ranges.into_iter().map(|(t, b, r, first)| (t, b, r.start + at..r.end + at, first)).collect::<Vec<_>>());
         }
         let mut info = buffer::Info::new();
         if !all.is_empty() {
@@ -609,7 +605,7 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
             let set = if s.layer != 0 { Set::Far } else { Set::Near };
             let at = bones.len();
             bones.extend(level::world_rows(&rows));
-            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (set, *tex, *mode, range.clone(), Source::Gpu { buffer: 1, rows: at, len: 3, tint: NO_TINT })));
+            bb_draws.extend(ranges.iter().map(|(tex, mode, range, _)| (set, *tex, *mode, range.clone(), Source::Gpu { buffer: 1, rows: at, len: 3, tint: NO_TINT })));
             ts2::scene::special_billboards(&ngn, s, &mut special_bb[(set == Set::Near) as usize]);
         }
         for (set, list) in [Set::Far, Set::Near].into_iter().zip(&special_bb) {
@@ -634,7 +630,7 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
                             let at = bones.len();
                             bones.extend(layout.node_affines(p.pos.to_array(), yaw, 1.0, &matrices).iter().flat_map(level::world_rows));
                             let len = bones.len() - at;
-                            bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 0, rows: at, len, tint: NO_TINT })));
+                            bb_draws.extend(ranges.iter().map(|(tex, mode, range, first)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 0, rows: at + 3 * first, len: (len - 3 * first).min(3 * level::BONES), tint: NO_TINT })));
                         } else {
                             posed.clear();
                             layout.fill(p.pos.to_array(), yaw, 1.0, &matrices, Some(&light), &mut posed);
@@ -678,7 +674,7 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
                 let len = bones.len() - at;
                 // +0x34: lit up in the light colour (a hurt boss's flash; level 4's paint).
                 let tint = if c.lit { c.light.map(|v| v as f32 / 4096.0) } else { NO_TINT };
-                bb_draws.extend(ranges.iter().map(|(tex, mode, range)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 2, rows: at, len, tint })));
+                bb_draws.extend(ranges.iter().map(|(tex, mode, range, first)| (Set::Near, *tex, *mode, range.clone(), Source::Gpu { buffer: 2, rows: at + 3 * first, len: (len - 3 * first).min(3 * level::BONES), tint })));
             }
         }
         lap(2, &mut t, &mut cost);
