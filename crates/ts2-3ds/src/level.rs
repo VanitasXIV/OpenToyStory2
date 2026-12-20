@@ -130,6 +130,72 @@ impl Level {
     }
 }
 
+/// The level's background (`level.raw`'s packet 36): its sky and ground colours and where the
+/// picture sits, and the picture (houses, trees, the night city) tiled for the GPU.
+pub struct Sky {
+    pub backdrop: ts2::formats::packets::Backdrop,
+    pub image: Option<Image>,
+}
+
+/// The background of the level at `ngn_path`, read from its `.raw`; `None` without one.
+pub fn sky(ngn_path: &Path) -> Option<Sky> {
+    let raw = std::fs::read(ts2::play::scene_file(ngn_path, "raw")).ok()?;
+    let pk = ts2::formats::packets::parse(&raw).ok()?;
+    let backdrop = pk.iter().find_map(ts2::formats::packets::backdrop)?;
+    let image = pk.iter().find_map(ts2::formats::packets::backdrop_rgba).and_then(|(width, height, rgba)| tile(&ts2::bmp::Image { width, height, rgba }));
+    Some(Sky { backdrop, image })
+}
+
+/// The background's triangles in screen space (x and y from 0 to 1, y down), as the desktop
+/// viewer draws it (`sky_batch`): the sky colour above a line `horizon` + `height` PS1 lines
+/// (of 240) under the view's horizon and the ground colour below it, and with a picture, the
+/// picture filling the `height` lines above that line, repeated round the view and turning with
+/// it. `project` is where the level direction at a yaw (radians) lands on the screen, if in
+/// front; `looking_up` decides straight up or down. With `textured` the colours are the
+/// picture's corner texels (its first and last pixels, the same colours).
+pub fn sky_vertices(b: &ts2::formats::packets::Backdrop, textured: bool, yaw: Option<f32>, looking_up: bool, aspect: f32, project: impl Fn(f32) -> Option<[f32; 2]>) -> Vec<Vertex> {
+    let flat = |c: [u8; 3]| [c[0] / 2, c[1] / 2, c[2] / 2, 0xFF];
+    let quad = |x0: f32, y0: f32, x1: f32, y1: f32, uv: [f32; 4], color: [u8; 4]| {
+        let v = |x: f32, y: f32, u: f32, t: f32| Vertex { pos: [x, y, 0.0], uv: [u, t], color };
+        [v(x0, y0, uv[0], uv[1]), v(x1, y0, uv[2], uv[1]), v(x1, y1, uv[2], uv[3]), v(x0, y0, uv[0], uv[1]), v(x1, y1, uv[2], uv[3]), v(x0, y1, uv[0], uv[3])]
+    };
+    let white = [0x80, 0x80, 0x80, 0xFF];
+    let (sky_uv, ground_uv) = ([0.001; 4], [0.999; 4]);
+    let fill = |y0: f32, y1: f32, uv: [f32; 4], c: [u8; 3]| if textured { quad(0.0, y0, 1.0, y1, uv, white) } else { quad(0.0, y0, 1.0, y1, [0.0; 4], flat(c)) };
+    let Some((yaw, [x0, horizon])) = yaw.and_then(|y| Some((y, project(y)?))) else {
+        // Straight up or down: all sky or all ground.
+        return if looking_up { fill(0.0, 1.0, sky_uv, b.sky) } else { fill(0.0, 1.0, ground_uv, b.ground) }.to_vec();
+    };
+    let top = horizon - 0.5 + b.horizon as f32 / 240.0;
+    let line = top + b.height as f32 / 240.0;
+    let l = line.clamp(0.0, 1.0);
+    let mut out = Vec::new();
+    if l > 0.0 {
+        out.extend(fill(0.0, l, sky_uv, b.sky));
+    }
+    if l < 1.0 {
+        out.extend(fill(l, 1.0, ground_uv, b.ground));
+    }
+    if textured && let Some([x1, _]) = project(yaw + 0.01) {
+        // Screen widths per radian of turn, and a tile width that repeats a whole number of
+        // times round a full turn.
+        let k = (x1 - x0) / 0.01;
+        let turn = std::f32::consts::TAU * k.abs();
+        let want = (line - top) * b.width as f32 / b.height.max(1) as f32 / aspect;
+        let n = (turn / want).round().max(1.0);
+        let w = turn / n;
+        // Where the tile containing yaw 0 starts, moving with the view.
+        let origin = x0 - yaw * k;
+        let mut s = origin - (origin / w).ceil() * w;
+        let (u0, u1) = if k > 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
+        while s < 1.0 {
+            out.extend(quad(s, top, s + w, line, [u0, 0.0, u1, 1.0], white));
+            s += w;
+        }
+    }
+    out
+}
+
 /// Reads and parses a level file.
 pub fn read(path: &Path) -> Result<(Ngn, usize), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;

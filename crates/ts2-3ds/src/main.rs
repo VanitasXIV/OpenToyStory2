@@ -334,6 +334,9 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
     // The bottom screen's background: the results screen's picture (a deviation, chosen by the
     // owner over a plain colour).
     let backdrop = level::results_picture(game_dir).and_then(|(img, corner)| Some((upload(&img)?, corner)));
+    // The top screen's background: the level's picture and colours (without them, `SKY`).
+    let sky = level::sky(&level_path);
+    let sky_texture = sky.as_ref().and_then(|s| upload(s.image.as_ref()?));
     println!("linear memory used {:5} KB", (free_before.saturating_sub(linear_free())) / 1024);
     println!("linear memory free {:5} KB", linear_free() / 1024);
     // The bottom screen from here on: the HUD and the dialogue (a deviation: the original draws
@@ -540,6 +543,32 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
         dynamic.clear();
         bones.clear();
         let mut bb_draws = Vec::new();
+        // The background for each eye, through its own matrix (far off, it sits behind the
+        // screen in 3D), in the HUD's screen space.
+        let mut sky_draws = Vec::new();
+        if let Some(s) = &sky {
+            let fwd = cam.forward();
+            let yaw = (glam29::Vec2::new(fwd.x, fwd.z).length() > 1e-3).then(|| fwd.x.atan2(fwd.z));
+            let ndc = |m: &Matrix4, v: citro3d::math::FVec4| {
+                let c = m * v;
+                (c.w() > 1e-6).then(|| [c.x() / c.w(), c.y() / c.w()])
+            };
+            // The HUD's matrix is affine: its origin and axes in the same clip space, to bring a
+            // point back to the screen's 0..1 whichever way the screen is turned.
+            let at = |x, y| ndc(&hud_projection, citro3d::math::FVec4::new(x, y, 0.0, 1.0)).unwrap_or_default();
+            let (o, ex, ey) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+            let (ax, ay) = ([ex[0] - o[0], ex[1] - o[1]], [ey[0] - o[0], ey[1] - o[1]]);
+            let det = ax[0] * ay[1] - ax[1] * ay[0];
+            for m in [&mvp, &mvp_right].into_iter().take(if stereo { 2 } else { 1 }) {
+                let project = |a: f32| {
+                    let n = ndc(m, citro3d::math::FVec4::new(a.sin(), 0.0, a.cos(), 0.0))?;
+                    let (dx, dy) = (n[0] - o[0], n[1] - o[1]);
+                    Some([(dx * ay[1] - dy * ay[0]) / det, (ax[0] * dy - ax[1] * dx) / det])
+                };
+                let v = level::sky_vertices(&s.backdrop, sky_texture.is_some(), yaw, fwd.y > 0.0, 400.0 / 240.0, project);
+                emit(&mut dynamic, &mut sky_draws, Set::Far, None, Blend::Opaque, v.into_iter());
+            }
+        }
         // Only those that may be on screen: in front of the camera and inside its view (55°
         // high, the top screen's width; wider, for the eyes' offset in 3D), with a margin of
         // their size.
@@ -709,15 +738,31 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
             let _ = ctru_sys::GSPGPU_FlushDataCache(block_ptr.cast(), (dynamic.len() * std::mem::size_of::<level::Vertex>()) as u32);
         }
 
-        draw_calls += draws.len() + bb_draws.len() + hud_draws.len();
+        draw_calls += draws.len() + bb_draws.len() + hud_draws.len() + sky_draws.len();
         lap(3, &mut t, &mut cost);
         instance.render_frame_with(|mut frame| {
             // Each eye in turn (the right one only in 3D), the same draws from its place.
-            for (eye_target, mvp) in [(&mut target, mvp), (&mut target_right, mvp_right)].into_iter().take(if stereo { 2 } else { 1 }) {
+            for (eye, (eye_target, mvp)) in [(&mut target, mvp), (&mut target_right, mvp_right)].into_iter().take(if stereo { 2 } else { 1 }).enumerate() {
                 eye_target.clear(ClearFlags::ALL, SKY, 0);
                 frame.select_render_target(eye_target).unwrap();
                 frame.bind_program(&program);
                 frame.set_attr_info(&attrs);
+                // The background first, over everything cleared and without depth.
+                if let Some((_, _, _, range, _)) = sky_draws.get(eye) {
+                    frame.bind_vertex_uniform(projection_uniform, hud_projection);
+                    match &sky_texture {
+                        Some(t) => {
+                            frame.bind_texture(texture::Index::Texture0, t);
+                            frame.set_texenvs(&[textured]);
+                        }
+                        None => frame.set_texenvs(&[untextured]),
+                    }
+                    frame.set_cull_face(citro3d::render::effect::CullMode::None);
+                    blend(Blend::Opaque, Set::Far);
+                    // SAFETY: a plain call into citro3d: no depth test, colour only.
+                    unsafe { citro3d_sys::C3D_DepthTest(false, ctru_sys::GPU_ALWAYS, ctru_sys::GPU_WRITE_COLOR) };
+                    let _ = frame.draw_arrays(buffer::Primitive::Triangles, block_info, Some(range.clone()));
+                }
                 frame.bind_vertex_uniform(projection_uniform, mvp);
                 // The light for the model shader: the way it travels negated, in world axes.
                 let d = light.dir;
