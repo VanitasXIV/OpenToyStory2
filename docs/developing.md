@@ -313,7 +313,7 @@ It writes one C file per function to `re/out/c/<address>.c`, plus `functions.tsv
 
 A few things are deliberately different, mostly to fix what looked wrong when drawn further or sharper than the original:
 
-- Every creature keeps moving wherever the camera is (the original freezes distant ones); only nearby ones make sound. On the 3DS, for speed, they stand still beyond twice the original's reach, and only those in play are drawn.
+- Every creature keeps moving wherever the camera is (the original freezes distant ones); only nearby ones make sound. On the 3DS, for speed, they stand still beyond the distance creatures are drawn at (about three times the original's reach).
 - First-person mode has mouse look.
 - Controllers (`src/bin/ts2-viewer/gamepad.rs`): the left stick and buttons work as the original's pad. The right stick, which the original never reads, turns the passive camera (pause menu, camera mode; the active camera follows Buzz by itself, so there it does nothing) and aims in first person (up looks up; on the left stick up looks down, as in the original). B also goes back in menus. In the first-person mods RT fires as well.
 - The options' controller page has a second column for the controller's buttons (not the directions or Start, and menus keep their own). They are kept with the camera mode in `controller.txt` beside the saves.

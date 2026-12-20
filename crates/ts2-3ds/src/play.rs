@@ -27,11 +27,11 @@ pub fn load(path: &std::path::Path, ngn: &Ngn, exe: Option<&Exe>, number: usize)
     }
     // As the original (0x4086F0), creatures far from the camera stand still, all of them in play
     // only in level 6: the Old 3DS can't think for the whole level each tick, as the desktop
-    // does. They stay in play twice the original's reach away, and only those are drawn, so a
-    // frozen one is never seen (the original's short view hid them).
+    // does. They stay in play out to the distance creatures are drawn at (10176 game units;
+    // the original's reach, 400 << 8 object units, is 3200), so none is seen frozen.
     if let Some(c) = play.creatures.as_mut() {
         c.always_active = number == 6;
-        c.reach_eighths = 16;
+        c.reach_eighths = 26;
     }
     match exe.and_then(|e| e.player_start(number).ok()) {
         Some(s) => {

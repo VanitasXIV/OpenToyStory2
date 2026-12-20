@@ -648,8 +648,9 @@ fn run(apt: &Apt, hid: &mut Hid, gfx: &Gfx, id: usize) -> Outcome {
         // The creatures as their scripts move and animate them, near the camera, as the desktop
         // draws them (without blending between ticks).
         if let Some(cr) = &game.creatures {
-            // Only those in play: the rest stand still, out of reach of the camera.
-            for c in cr.slots.iter().filter(|c| c.id != 0 && c.health > 0 && c.active) {
+            // Those out of play too, standing still (as the desktop draws them): drawing only
+            // those in play made creatures appear close to the camera.
+            for c in cr.slots.iter().filter(|c| c.id != 0 && c.health > 0) {
                 let Some(k) = creature_models.iter().position(|m| m.id == c.id as usize) else { continue };
                 let (m, ranges) = (&creature_models[k], &creature_draws[k]);
                 let pos = c.pos.map(|v| v as f32 / 32.0);
