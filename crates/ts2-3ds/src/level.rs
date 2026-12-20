@@ -267,12 +267,19 @@ pub fn vertices(b: &Batch) -> Vec<Vertex> {
 pub const BOTTOM: [usize; 2] = [320, 240];
 
 /// The results screen's picture (scene 0's variant 1 over picture 0, which is `bgr40`, 800 ×
-/// 600), averaged down to the bottom screen's 320 × 240 in the corner of a 512 × 256 texture,
-/// and the texture coordinates of the picture's far corner. The file is read for it and let go.
+/// 600), fitted to the bottom screen, and the texture coordinates of the picture's far corner.
+/// The file is read for it and let go.
 pub fn results_picture(game: &Path) -> Option<(Image, [f32; 2])> {
     let (ngn, _) = read(&ts2::campaign::variant_path(game, 0, 1)).ok()?;
     let t = ngn.textures.iter().find(|t| t.name.eq_ignore_ascii_case("bgr40"))?;
-    let img = ts2::bmp::decode(&t.bmp, Some(ts2::bmp::PC_KEY))?;
+    fit_picture(&t.bmp)
+}
+
+/// A full-screen picture (the front end's, 800 × 600 or 320 × 256) averaged down to 320 × 240
+/// (the bottom screen, and the 4:3 middle of the top one) in the corner of a 512 × 256 texture,
+/// and the texture coordinates of the picture's far corner.
+pub fn fit_picture(bmp: &[u8]) -> Option<(Image, [f32; 2])> {
+    let img = ts2::bmp::decode(bmp, Some(ts2::bmp::PC_KEY))?;
     let (iw, ih) = (img.width as usize, img.height as usize);
     let ([w, h], [tw, th]) = (BOTTOM, [512, 256]);
     if iw < w || ih < h {
@@ -296,6 +303,11 @@ pub fn results_picture(game: &Path) -> Option<(Image, [f32; 2])> {
         }
     }
     Some((Image { width: tw as u16, height: th as u16, tiled: tiled(&rgba, tw, th), bits16: false }, [w as f32 / tw as f32, h as f32 / th as f32]))
+}
+
+/// A texture of the level file (`bmp`, keyed), resized and tiled as the level's are.
+pub fn texture_image(bmp: &[u8]) -> Option<Image> {
+    tile(&ts2::bmp::decode(bmp, Some(ts2::bmp::PC_KEY))?)
 }
 
 /// A HUD vertex (`ts2::hud::batches`: x and y from 0 to 1 of the screen) as the shader reads

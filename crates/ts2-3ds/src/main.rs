@@ -1,4 +1,5 @@
-//! OpenToyStory2 on the Nintendo 3DS: a level chosen from the campaign's, read from the
+//! OpenToyStory2 on the Nintendo 3DS: the game's front end (the title and the main menu), then
+//! a level chosen from the campaign's, read from the
 //! player's own game files on the SD card (`sdmc:/3ds/ts2/`, the folder with `toy2.exe` and `data\`), drawn with citro3d on
 //! the top screen. Buzz runs the engine's game (for now a box marks him) with the follow
 //! camera; the bottom screen shows what it costs.
@@ -8,8 +9,9 @@
 //! SELECT + Y shows or hides what a frame costs over the HUD on the bottom screen.
 //! SELECT switches to a free camera (circle pad moves, D-pad turns, L/R go down/up, Y shows or
 //! hides the level's low-detail set) and back, printing the view as a desktop `fix:` word.
-//! START goes back to the level select; a finished level goes on to the next one.
+//! START goes back to the main menu; a finished level goes on to the next one.
 
+mod front;
 mod level;
 mod play;
 
@@ -30,7 +32,7 @@ const SKY: u32 = 0x10_10_18_FF;
 
 /// How a level's play ended.
 enum Outcome {
-    /// START: back to the level select.
+    /// START: back to the main menu.
     Back,
     /// The level was finished: on to the next one.
     Finished,
@@ -43,29 +45,42 @@ fn main() {
     let mut hid = Hid::new().expect("HID");
     let gfx = Gfx::new().expect("graphics");
     let game_dir = std::path::Path::new(GAME_DIR);
-    // The campaign's order (internal level ids) and names, from the player's toy2.exe.
-    let tables = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok()).map(|e| ts2::frontend::Tables::read(&e));
-    let (order, names) = match tables {
-        Some(t) if !t.order.is_empty() => (t.order, t.names),
-        _ => ((1..=15).collect(), Vec::new()),
-    };
+    // The campaign's order (internal level ids) and names, and the front end's sprites, from
+    // the player's toy2.exe.
+    let exe = std::fs::read(game_dir.join("toy2.exe")).ok().and_then(|b| ts2::formats::exe::Exe::parse(b).ok());
+    let tables = exe.as_ref().map(ts2::frontend::Tables::read).unwrap_or_default();
+    let sprites = exe.as_ref().map(|e| ts2::hud::sprite_table(e, ts2::campaign::FRONT)).unwrap_or_default();
+    drop(exe);
+    let (order, names) = if tables.order.is_empty() { ((1..=15).collect(), Vec::new()) } else { (tables.order.clone(), tables.names.clone()) };
+    let mut fe = ts2::frontend::FrontEnd::new(tables);
     let mut pick = 0;
-    while let Some(chosen) = choose(&apt, &mut hid, &gfx, &order, &names, pick) {
-        pick = chosen;
-        loop {
-            match run(&apt, &mut hid, &gfx, order[pick]) {
-                Outcome::Back => break,
-                Outcome::Exit => return,
-                Outcome::Finished if pick + 1 < order.len() && ts2::campaign::scene_path(game_dir, order[pick + 1]).exists() => pick += 1,
-                Outcome::Finished => break,
-            }
+    loop {
+        if let front::Next::Quit = front::run(&apt, &mut hid, &gfx, &mut fe, &sprites) {
+            return;
         }
-        unsafe { ctru_sys::gfxSet3D(false) };
+        // "Start game": the level select (for now the list on the bottom screen). Leaving it,
+        // or a level, goes back to the main menu.
+        if let Some(chosen) = choose(&apt, &mut hid, &gfx, &order, &names, pick) {
+            pick = chosen;
+            fe.started = true;
+            loop {
+                fe.level = pick + 1;
+                match run(&apt, &mut hid, &gfx, order[pick]) {
+                    Outcome::Back => break,
+                    Outcome::Exit => return,
+                    Outcome::Finished if pick + 1 < order.len() && ts2::campaign::scene_path(game_dir, order[pick + 1]).exists() => pick += 1,
+                    Outcome::Finished => break,
+                }
+            }
+            unsafe { ctru_sys::gfxSet3D(false) };
+        }
+        fe.level_quit();
     }
 }
 
-/// The level select, on the bottom screen's text console: up and down pick, A plays, START
-/// leaves the app (`None`). Levels whose files aren't on the SD card can't be picked.
+/// The level select, on the bottom screen's text console: up and down pick, A plays, B or
+/// START go back to the main menu (`None`). Levels whose files aren't on the SD card can't be
+/// picked.
 fn choose(apt: &Apt, hid: &mut Hid, gfx: &Gfx, order: &[usize], names: &[String], mut pick: usize) -> Option<usize> {
     let _console = Console::new(gfx.bottom_screen.borrow_mut());
     let game_dir = std::path::Path::new(GAME_DIR);
@@ -74,7 +89,7 @@ fn choose(apt: &Apt, hid: &mut Hid, gfx: &Gfx, order: &[usize], names: &[String]
     while apt.main_loop() {
         hid.scan_input();
         let down = hid.keys_down();
-        if down.contains(KeyPad::START) {
+        if down.intersects(KeyPad::B | KeyPad::START) {
             return None;
         }
         let before = pick;
@@ -92,7 +107,7 @@ fn choose(apt: &Apt, hid: &mut Hid, gfx: &Gfx, order: &[usize], names: &[String]
             print!("\x1b[2J\x1b[H");
             println!("OpenToyStory2 for Nintendo 3DS\n");
             println!("Choose a level: up and down,");
-            println!("A plays, START quits.\n");
+            println!("A plays, B goes back to the menu.\n");
             for (k, id) in order.iter().enumerate() {
                 let name = names.get(k + 1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("level {id}"));
                 let mark = if k == pick { '>' } else { ' ' };

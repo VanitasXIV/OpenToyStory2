@@ -57,7 +57,7 @@ sd:/3ds/ts2/toy2.exe
 sd:/3ds/ts2/data/rand.dat
 sd:/3ds/ts2/data/levelNN/level.ngn, level.raw, level.dat, TERRAIN.ALL   (folders 01–10)
 sd:/3ds/ts2/data/levelNN/level1.ngn, level1.raw, level1.dat, TERR1.ALL  (folders 01–05)
-sd:/3ds/ts2/data/level00/levelt1.ngn
+sd:/3ds/ts2/data/level00/level.ngn, levelt1.ngn
 ```
 
 Levels 1–10 are `level.*` in folders `level01`–`level10`; levels 11–15 are `level1.*` in
@@ -66,13 +66,20 @@ folders `level01`–`level05`. Copy the levels you want: the level select marks 
 
 (`toy2.exe` gives Buzz's start and moves; `TERRAIN.ALL` is what he collides with; `level.dat`
 holds the pickups, poles, ledges and boxes; `level.raw` the creatures' places; `rand.dat` the
-game's random bytes; `level00/levelt1.ngn` the bottom screen's picture, optional.) In Azahar
+game's random bytes; `level00/level.ngn` the title and the main menu (without it the game
+starts at the level select); `level00/levelt1.ngn` the bottom screen's picture, optional.) In Azahar
 the SD card is `%APPDATA%\Azahar\sdmc`.
 
 - **Emulator:** open the `.3dsx` in [Azahar](https://azahar-emu.org).
 - **3DS with homebrew (Luma3DS):** copy the `.3dsx` to `sd:/3ds/` and start it from the
   Homebrew Launcher. Or `cargo +nightly 3ds run --address <3ds ip>` sends it over Wi-Fi to the
   Homebrew Launcher waiting with Y (3dslink).
+
+The game starts as the original does: the legal stills, the title and the main menu, their
+pictures on the top screen and their text on the bottom one (A or START picks, the D-pad or
+circle pad moves). "Start game" opens the level select,
+for now a list on the bottom screen (A plays, B goes back); "exit" closes the app. The options,
+the load screen and the movie viewer aren't on the 3DS yet: they go back to the menu.
 
 Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 
@@ -86,7 +93,7 @@ Controls, as the original's PlayStation pad (the Old 3DS has fewer buttons):
 | Y | Square | laser: tap to fire, hold to charge |
 | L | L1 | first person, in and out; the circle pad aims |
 | R | R1 | the next target in first person |
-| START | | back to the level select (there, START exits) |
+| START | | back to the main menu |
 
 SELECT + Y shows or hides what a frame costs on the bottom screen. In 2D the frame rate is locked at 30 (not in 3D, whose frames take longer);
 SELECT + A unlocks it (up to 60) or locks it again. The 3D slider turns on stereo 3D on the top screen, Buzz at the screen's depth
